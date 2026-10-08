@@ -1,10 +1,11 @@
 # 游戏藏品账本 GameLedger
 
-本地游戏藏品价格记录工具：Flask + SQLite + 桌面窗口，当前用于 **Switch 卡带
-（NS / NS2）** 的买入价记录与追踪。**内置 1.9 万余款 Switch 游戏目录**（官方英文
-介绍 + 盒装封面 + 港服繁体名称/介绍），填表时**输入中文名或常用别名即可搜索关联**
-（如「塞尔达王国之泪」「喷射战士」「街霸6」）；支持搜索、分类/来源筛选、排序、
-新增时自动联想已有卡带并提示价格涨跌、价格历史走势、按来源统计、CSV 导出/导入；
+本地游戏藏品价格记录工具：Flask + SQLite + 桌面窗口，用于 **NS / NS2 卡带与
+PS4 / PS5 光盘**的买入价记录与追踪。**内置 3.3 万余款游戏目录**——Switch
+19,500+ 款（官方英文介绍 + 盒装封面 + 港服繁体名称/介绍）与 PlayStation
+14,000+ 款（港服原生繁体名称）——填表时**输入中文名或常用别名即可搜索关联**
+（如「塞尔达王国之泪」「战神」「街霸6」）；支持搜索、分类/来源筛选、排序、
+新增时自动联想已有记录并提示价格涨跌、价格历史走势、按来源统计、CSV 导出/导入；
 **深色 / 浅色主题一键切换**（浅色为任天堂红点缀）。
 
 ## 快速开始（双击即用）
@@ -63,8 +64,9 @@ game-ledger/
 ├── requirements.txt          # 全部依赖（运行 + 开发/打包）
 ├── scripts/
 │   ├── make_icon.py          # 生成应用图标（任天堂红）
-│   ├── icon.ico              # 应用图标（exe / 任务栏）
-│   ├── fetch_games.py        # 抓取/更新内置游戏库与封面
+│   ├── icon.ico              # 应用图标（exe / 任务栏 / APK 启动图标源）
+│   ├── fetch_games.py        # 抓取/更新内置 Switch 游戏库与封面
+│   ├── fetch_ps_games.py     # 抓取/更新内置 PS 港服游戏目录
 │   ├── zh_aliases.py         # 人工维护的游戏常用译名别名表
 │   └── link_existing.py      # 存量记录反查关联游戏库
 ├── game_ledger/              # 应用包
@@ -78,7 +80,11 @@ game-ledger/
 │   ├── window.py             # 桌面窗口模式（pywebview + 单实例锁 + 随机端口）
 │   ├── templates/            # 前端页面
 │   ├── static/               # 前端 JS / CSS
-│   └── assets/               # 内置游戏库数据与封面缓存
+│   └── assets/               # 内置游戏库数据（games.json）与封面缓存
+├── android/                  # 安卓打包工程（详见 android/README.md）
+│   ├── pack.toml             # 构建配置（共享工具链 android-pack 消费）
+│   ├── build_apk.py/.bat     # APK 构建薄入口（流水线在 android-pack）
+│   └── prepare_assets.py     # 安卓资产准备钩子（Jinja2 预渲染 + games.js）
 ├── tests/                    # pytest 测试
 └── data/                     # 本地数据
     ├── prices.db             # SQLite 数据库
@@ -87,7 +93,8 @@ game-ledger/
 
 ## 功能与界面
 
-- **统计卡片**：总记录 / NS / NS2 / 总花费一览，下方为来源分布；
+- **统计卡片**：按大平台汇总——总记录 / 任天堂（NS+NS2）/ PlayStation（PS4+PS5）/
+  总花费一览，下方为来源分布；平台强调色随主题切换；
 - **价格历史**：新增/改价自动记录（迁移时为存量记录播种当前价），
   详情弹窗显示价格走势图与最低/最高/记录次数；
   新增联想时提示「历史最低 ¥X」，输入价更低时提示「低于历史最低」；
@@ -99,11 +106,11 @@ game-ledger/
   顶栏搜索与新增联想都会命中别名，多个别名用空格或逗号分隔；
 - **深色 / 浅色主题**：右上角一键切换并记忆，首帧前应用主题、切换不闪烁；
   浅色主题以任天堂红（#E60012）为主色与描边；
-- **内置游戏库**：19,500+ 款 Switch 游戏（名称、官方英文介绍、盒装封面、发行商、
-  发售日期、分类、**港服繁体名称与繁体介绍**），数据来自 Nintendo eShop 欧洲区官方接口
-  与港服目录镜像，随应用离线内置。桌面端从 `/api/games/catalog` 加载目录
+- **内置游戏库**：33,500+ 款游戏随应用离线内置——Switch 19,500+ 款（名称、官方英文
+  介绍、盒装封面、发行商、发售日期、**港服繁体名称与繁体介绍**）与 PlayStation
+  14,000+ 款（港服原生繁体名称）。桌面端从 `/api/games/catalog` 加载目录
   （唯一数据源 assets/games.json）；新增/编辑时输入名称即可联想游戏库——
-  **中文名、简体化名、常用别名（喷射战士、街霸、怪物猎人……）均可命中**，
+  **中文名、简体化名、常用别名（喷射战士、街霸、怪物猎人、战神……）均可命中**，
   点击「关联」自动把名称补全为规范全称、挂上高清封面与介绍；
   表格显示封面缩略图，点击名称弹出详情页（大图封面 + 介绍，繁体中文优先）；
   未内置的热门封面之外按需下载并缓存到 `data/covers/`，联网一次即离线可用；
@@ -122,6 +129,17 @@ game-ledger/
 脚本会从 Nintendo eShop（欧洲区）重新抓取并重建 `game_ledger/assets/games.json`
 （唯一数据源）与 `static/games.js`（仅供安卓分支打包 APK 使用，桌面端不用），
 按发售日期倒序，封面本地化前 N 个热门游戏。
+
+**PlayStation 目录更新**（可选）：
+
+```bash
+.venv\Scripts\python.exe scripts\fetch_ps_games.py --sweep   # universalSearch 术语扫掠（原生繁中名，推荐）
+.venv\Scripts\python.exe scripts\fetch_ps_games.py           # 分类目录抓取（商店默认语言，英文名）
+```
+
+脚本走 PlayStation Store 港服 GraphQL 接口，全量游戏按 npTitleId 键入目录
+（同一作品的不同版本去重、跳过 DLC），与 Switch 目录**幂等合并**进同一个
+`games.json`；网络错误指数退避重试，单术语失败跳过不中断。
 
 **中文数据接入**（默认开启，`--skip-zh` 跳过）：欧服目录的 Title ID（跨区通用）映射
 [blawar/titledb](https://github.com/blawar/titledb) 的 `HK.zh.json`（港服目录镜像，MIT），
@@ -143,8 +161,10 @@ game-ledger/
 - 表结构由 `game_ledger/database.py` 统一管理，采用 `PRAGMA user_version`
   轻量迁移：改表时把 `SCHEMA_VERSION` 加 1 并在 `MIGRATIONS` 追加步骤即可，
   首次运行会自动执行迁移，并把旧库备份为 `data/prices.backup-v<旧版本>.db`。
-  （当前版本：v5 —— v2 新增 `source` 来源字段，v3 新增 `cover`/`intro` 游戏库关联字段，
-  v4 新增 `price_history` 价格历史表并为存量记录播种当前价，v5 新增 `alias` 自定义别名字段。）
+  （当前版本：v6 —— v2 新增 `source` 来源字段，v3 新增 `cover`/`intro` 游戏库关联字段，
+  v4 新增 `price_history` 价格历史表并为存量记录播种当前价，v5 新增 `alias` 自定义别名字段，
+  v6 重建表移除分类 CHECK 约束——分类合法性改由 `records.VALID_CATEGORIES` 校验，
+  新增平台不再需要迁移。）
 - 备份数据：直接复制 `data/prices.db`（应用未运行时），或用界面上「导出 CSV」。
 - 测试使用临时数据库，不会触碰真实数据。
 
@@ -153,8 +173,8 @@ game-ledger/
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | id | INTEGER | 主键自增 |
-| category | TEXT | 分类，仅允许 `NS` / `NS2` |
-| name | TEXT | 卡带名称 |
+| category | TEXT | 分类，仅允许 `NS` / `NS2` / `PS4` / `PS5`（合法性由 `records.VALID_CATEGORIES` 校验） |
+| name | TEXT | 游戏名称 |
 | alias | TEXT | 用户自定义别名（可选，如「野炊」，用于检索，最长 100 字符） |
 | price | REAL | 价格（默认 0） |
 | source | TEXT | 来源（预设值或自定义文本，最长 50 字符，默认空） |
@@ -198,3 +218,11 @@ game-ledger/
 ```
 .venv\Scripts\python.exe -m pytest
 ```
+
+## 版本历史
+
+- **v1.1.0**（当前，已合入 main）：PS4 / PS5 光盘分类（迁移 v6）、按大平台汇总的
+  统计卡、内置 PS 港服目录 14,000+ 款、界面措辞中性化。安卓 APK 尚未随此版本重建。
+- **v1.0.0**（[GitHub Release](https://github.com/zsjy947/game-ledger/releases/tag/v1.0.0)）：
+  首个发布版，Windows 便携包 + 安卓 APK 双资产；安卓版为重建后的 WebView 壳
+  （包名 `com.gameledger.app`、独立发布签名，与更早的侧载测试包不互通，需卸载重装）。
