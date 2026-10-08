@@ -1,0 +1,23 @@
+# game-ledger 安卓构建配置 — 由共享工具链 android-pack (apx) 消费
+# 用法：python android/build_apk.py（或 build_apk.bat，建议用项目 venv 解释器）
+
+[app]
+app_dir = "android/app/src/main"
+min_sdk = 24
+target_sdk = 34
+
+[project]
+version_ref = "game_ledger:__version__"
+# 旧链 versionCode：v1.0.0=1 / v1.1.0=2；公式推导 1.1.0→10100 > 2，覆盖安装安全
+
+[build]
+assets_hook = "android/prepare_assets.py"
+output = "android/output/GameLedger.apk"
+build_dir = "android/output/build"
+icon_source = "scripts/icon.ico"
+
+[sign]
+style = "fields"                      # 四字段口令风格：--init-keystore 显式生成
+props = "keystore/keystore.properties"
+alias = "gameledger"
+dname = "CN=GameLedger"
