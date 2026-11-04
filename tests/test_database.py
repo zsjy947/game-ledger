@@ -25,6 +25,28 @@ def test_source_and_game_fields(client):
     assert database.get_by_id(r2["id"])["intro"] == ""
 
 
+def test_v7_new_fields_roundtrip(client):
+    """v7 新列（lowest_price/purchased_at/item_type/account）写入与读回。"""
+    rec = database.add(
+        "PS5", "PS+ 二档 12 个月", 388.0,
+        lowest_price=299.0, purchased_at="2026-11-01",
+        item_type="membership", account="港服主号",
+    )
+    got = database.get_by_id(rec["id"])
+    assert got["lowest_price"] == 299.0
+    assert got["purchased_at"] == "2026-11-01"
+    assert got["item_type"] == "membership"
+    assert got["account"] == "港服主号"
+    # 缺省路径
+    plain = database.add("NS", "普通卡带", None)
+    got = database.get_by_id(plain["id"])
+    assert got["purchase_price"] is None
+    assert got["lowest_price"] is None
+    assert got["purchased_at"] == ""
+    assert got["item_type"] == "game"
+    assert got["account"] == ""
+
+
 def test_get_all_filters(client):
     database.add("NS", "马里奥奥德赛", 199.0, source="拼多多福袋")
     database.add("NS2", "马力欧赛车世界", 299.0, source="支付宝刷券")
@@ -33,12 +55,17 @@ def test_get_all_filters(client):
     assert len(database.get_all(search="奥德赛")) == 1
     assert [r["name"] for r in database.get_all(source="支付宝刷券")] == ["马力欧赛车世界"]
     assert len(database.get_all(source="拼多多V3")) == 0
+    # v7 新筛选：类型与账号（精确匹配）
+    database.add("NS", "王泪数字版", 299.0, item_type="digital", account="港服主号")
+    assert [r["name"] for r in database.get_all(item_type="digital")] == ["王泪数字版"]
+    assert [r["name"] for r in database.get_all(account="港服主号")] == ["王泪数字版"]
+    assert len(database.get_all(account="美服")) == 0
 
 
 def test_update(client):
     record = database.add("NS", "测试卡带", 100.0)
     updated = database.update(record["id"], "NS2", "测试卡带2", 150.0, "改价", "拼多多V3", "70010000000123", "新介绍")
-    assert updated["price"] == 150.0
+    assert updated["purchase_price"] == 150.0
     assert updated["category"] == "NS2"
     assert updated["source"] == "拼多多V3"
     assert updated["cover"] == "70010000000123"
@@ -108,9 +135,13 @@ def test_migration_v1_to_v2(tmp_path):
         assert "source" in columns
         assert "cover" in columns
         assert "intro" in columns
+        # v7 拆分后的列
+        assert "purchase_price" in columns
+        for new_column in ("lowest_price", "purchased_at", "item_type", "account"):
+            assert new_column in columns
         assert conn.execute("PRAGMA user_version").fetchone()[0] == database.SCHEMA_VERSION
         row = conn.execute("SELECT * FROM cartridges WHERE name = '旧记录'").fetchone()
-        assert row["price"] == 88.0
+        assert row["purchase_price"] == 88.0
         assert row["source"] == ""
         assert row["cover"] == ""
         conn.close()

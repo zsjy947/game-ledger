@@ -66,7 +66,7 @@ def test_csv_alias_roundtrip(client):
 def test_alias_api_roundtrip(client):
     resp = client.post(
         "/api/cartridges",
-        json={"category": "NS", "name": "塞尔达传说 旷野之息", "price": 199, "alias": "野炊"},
+        json={"category": "NS", "name": "塞尔达传说 旷野之息", "purchase_price": 199, "alias": "野炊"},
     )
     assert resp.status_code == 201
     data = resp.get_json()["data"]

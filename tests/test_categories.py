@@ -16,6 +16,18 @@ def test_valid_categories_extended():
         assert cat["class"] == cat["value"].lower()
 
 
+def test_item_types_config():
+    """v7 藏品类型单一数据源：7 值、class 统一 type- 前缀、默认 game。"""
+    assert len(records.ITEM_TYPES) == 7
+    assert records.DEFAULT_ITEM_TYPE == "game"
+    assert records.DEFAULT_ITEM_TYPE in records.VALID_ITEM_TYPES
+    for t in records.ITEM_TYPES:
+        assert t["class"] == "type-" + t["value"]
+        assert t["label"]
+    assert records.VALID_ITEM_TYPES == tuple(t["value"] for t in records.ITEM_TYPES)
+    assert records.ITEM_TYPE_LABELS == tuple(t["label"] for t in records.ITEM_TYPES)
+
+
 def test_platform_grouping_config():
     """分类→大平台映射完整：统计卡按 PLATFORMS 汇总依赖此配置。"""
     platform_values = {p["value"] for p in records.PLATFORMS}
@@ -29,7 +41,7 @@ def test_platform_grouping_config():
 def test_add_ps4_record(client):
     resp = client.post(
         "/api/cartridges",
-        json={"category": "PS4", "name": "瑞奇与叮当 时空跳转", "price": 268},
+        json={"category": "PS4", "name": "瑞奇与叮当 时空跳转", "purchase_price": 268},
     )
     assert resp.status_code == 201
     assert resp.get_json()["data"]["category"] == "PS4"
@@ -38,15 +50,15 @@ def test_add_ps4_record(client):
 def test_ps5_crud_roundtrip(client):
     resp = client.post(
         "/api/cartridges",
-        json={"category": "PS5", "name": "漫威蜘蛛侠2", "price": 389, "source": "京东"},
+        json={"category": "PS5", "name": "漫威蜘蛛侠2", "purchase_price": 389, "source": "京东"},
     )
     rid = resp.get_json()["data"]["id"]
 
     got = client.get(f"/api/cartridges/{rid}")
     assert got.get_json()["data"]["name"] == "漫威蜘蛛侠2"
 
-    put = client.put(f"/api/cartridges/{rid}", json={"price": 349})
-    assert put.get_json()["data"]["price"] == 349
+    put = client.put(f"/api/cartridges/{rid}", json={"purchase_price": 349})
+    assert put.get_json()["data"]["purchase_price"] == 349
 
     assert client.delete(f"/api/cartridges/{rid}").status_code == 200
 
@@ -60,7 +72,7 @@ def test_invalid_category_still_rejected(client):
 
 
 def test_ps4_csv_roundtrip(client):
-    client.post("/api/cartridges", json={"category": "PS4", "name": "战神 诸神黄昏", "price": 299})
+    client.post("/api/cartridges", json={"category": "PS4", "name": "战神 诸神黄昏", "purchase_price": 299})
     exported = client.get("/api/export/csv").get_data(as_text=True)
     assert "PS4" in exported
     assert "战神 诸神黄昏" in exported
@@ -107,11 +119,14 @@ def v5_database(tmp_path, monkeypatch):
     return db_path
 
 
-def test_v6_migration_preserves_data_and_history(v5_database):
+def test_v7_migration_preserves_data_and_history(v5_database):
     conn = sqlite3.connect(v5_database)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+    # v5 库经 v6+v7 串行迁移到 7
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
 
-    rows = conn.execute("SELECT id, category, name, price, alias FROM cartridges").fetchall()
+    rows = conn.execute(
+        "SELECT id, category, name, purchase_price, alias FROM cartridges"
+    ).fetchall()
     assert rows == [(1, "NS", "塞尔达传说 旷野之息", 185.5, "野炊")]
 
     # 关键回归点：DROP 父表重建不得级联清空价格历史
@@ -122,7 +137,7 @@ def test_v6_migration_preserves_data_and_history(v5_database):
     conn.close()
 
 
-def test_v6_migration_drops_category_check(v5_database):
+def test_v7_no_category_check(v5_database):
     conn = sqlite3.connect(v5_database)
     # CHECK 已移除：新平台可直接写入（合法性由 records 层校验）
     conn.execute("INSERT INTO cartridges (category, name) VALUES ('PS5', '最后生还者 第一章')")

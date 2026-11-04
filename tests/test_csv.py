@@ -34,7 +34,7 @@ def test_import_export_roundtrip(client):
     assert body["success"] is True
     assert body["data"]["imported"] == 1
     restored = database.get_all(search="测试游戏")[0]
-    assert restored["price"] == 123.5
+    assert restored["purchase_price"] == 123.5
     assert restored["source"] == "拼多多福袋"
     assert restored["notes"] == "备注"
 
@@ -46,7 +46,7 @@ def test_import_skips_existing_same_category_name(client):
     assert body["success"] is True
     assert body["data"]["imported"] == 1
     assert body["data"]["skipped"] == 1
-    assert database.get_all(search="已有游戏")[0]["price"] == 10.0
+    assert database.get_all(search="已有游戏")[0]["purchase_price"] == 10.0
 
 
 def test_import_reports_bad_rows_without_stopping(client):
@@ -79,4 +79,4 @@ def test_import_utf8_bom_accepted(client):
     body = resp.get_json()
     assert body["success"] is True
     assert body["data"]["imported"] == 1
-    assert database.get_all(search="BOM游戏")[0]["price"] == 3.5
+    assert database.get_all(search="BOM游戏")[0]["purchase_price"] == 3.5
