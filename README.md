@@ -94,7 +94,8 @@ game-ledger/
 ## 功能与界面
 
 - **统计卡片**：按大平台汇总——总记录 / 任天堂（NS+NS2）/ PlayStation（PS4+PS5）/
-  总花费一览，下方为来源分布；平台强调色随主题切换；
+  总花费 / 总计日租（总花费 ÷ 首购至今天数）一览，下方为来源与账号分布；
+  平台强调色随主题切换；
 - **价格历史**：新增/改价自动记录（迁移时为存量记录播种当前价），
   详情弹窗显示价格走势图与最低/最高/记录次数；
   新增联想时提示「历史最低 ¥X」，输入价更低时提示「低于历史最低」；
@@ -161,10 +162,12 @@ game-ledger/
 - 表结构由 `game_ledger/database.py` 统一管理，采用 `PRAGMA user_version`
   轻量迁移：改表时把 `SCHEMA_VERSION` 加 1 并在 `MIGRATIONS` 追加步骤即可，
   首次运行会自动执行迁移，并把旧库备份为 `data/prices.backup-v<旧版本>.db`。
-  （当前版本：v6 —— v2 新增 `source` 来源字段，v3 新增 `cover`/`intro` 游戏库关联字段，
+  （当前版本：v7 —— v2 新增 `source` 来源字段，v3 新增 `cover`/`intro` 游戏库关联字段，
   v4 新增 `price_history` 价格历史表并为存量记录播种当前价，v5 新增 `alias` 自定义别名字段，
   v6 重建表移除分类 CHECK 约束——分类合法性改由 `records.VALID_CATEGORIES` 校验，
-  新增平台不再需要迁移。）
+  v7 把 `price` 拆为 `purchase_price`/`lowest_price`（NULL=未填、0=真实零元，旧 0 哨兵废除）
+  并新增 `purchased_at`/`item_type`/`account` 三个字段；日租 = 购入金额 ÷ 持有天数，
+  由前端读时计算、不入库。）
 - 备份数据：直接复制 `data/prices.db`（应用未运行时），或用界面上「导出 CSV」。
 - 测试使用临时数据库，不会触碰真实数据。
 
@@ -176,7 +179,11 @@ game-ledger/
 | category | TEXT | 分类，仅允许 `NS` / `NS2` / `PS4` / `PS5`（合法性由 `records.VALID_CATEGORIES` 校验） |
 | name | TEXT | 游戏名称 |
 | alias | TEXT | 用户自定义别名（可选，如「野炊」，用于检索，最长 100 字符） |
-| price | REAL | 价格（默认 0） |
+| purchase_price | REAL | 购入金额（可空：NULL=未填不计花费，0=真实零元/免费） |
+| lowest_price | REAL | 申报史低（可空，全渠道历史最低卖过多少） |
+| purchased_at | TEXT | 购入日期 `YYYY-MM-DD`（可选，日租按此起算，留空回退录入日期） |
+| item_type | TEXT | 藏品类型（`game`/`digital`/`console`/`controller`/`storage`/`accessory`/`membership`，默认 `game`） |
+| account | TEXT | 归属账号（可选自由文本，最长 50 字符） |
 | source | TEXT | 来源（预设值或自定义文本，最长 50 字符，默认空） |
 | cover | TEXT | 关联的内置游戏 ID（NSUID，用于封面展示） |
 | intro | TEXT | 游戏介绍（关联游戏库时自动填入，可编辑） |
@@ -199,7 +206,7 @@ game-ledger/
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/` | 单页前端 |
-| GET | `/api/cartridges?search=&category=&source=` | 列表（搜索 / 分类 / 来源过滤） |
+| GET | `/api/cartridges?search=&category=&item_type=&account=&source=` | 列表（搜索 / 分类 / 类型 / 账号 / 来源过滤） |
 | GET | `/api/cartridges/<id>` | 单条详情 |
 | GET | `/api/cartridges/<id>/history` | 价格历史（时间正序） |
 | POST | `/api/cartridges` | 新增 |
@@ -221,7 +228,11 @@ game-ledger/
 
 ## 版本历史
 
-- **v1.1.0**（当前，已合入 main）：PS4 / PS5 光盘分类（迁移 v6）、按大平台汇总的
+- **v1.2.0**（当前）：价格拆为购入/史低（NULL=未填、0=免费，旧 0 哨兵废除，迁移 v7）、
+  单件/总计日租、藏品类型（实体/数字/主机/手柄/存储/周边/会员）、购入日期与账号维度、
+  移动端筛选抽屉与生效筛选 chips；CSV 升级为 15 列格式（兼容导入 v1.1.0 旧 price 列）。
+  安卓 APK 尚未随此版本重建。
+- **v1.1.0**（已合入 main）：PS4 / PS5 光盘分类（迁移 v6）、按大平台汇总的
   统计卡、内置 PS 港服目录 14,000+ 款、界面措辞中性化。安卓 APK 尚未随此版本重建。
 - **v1.0.0**（[GitHub Release](https://github.com/zsjy947/game-ledger/releases/tag/v1.0.0)）：
   首个发布版，Windows 便携包 + 安卓 APK 双资产；安卓版为重建后的 WebView 壳

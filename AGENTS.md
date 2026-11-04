@@ -2,7 +2,7 @@
 
 GameLedger：本地优先的个人游戏藏品账本（NS / NS2 卡带 + PS4 / PS5 光盘）。
 Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口）与安卓
-（WebView 壳 + JS 存储桥）共用同一套前端。当前版本 1.1.0（schema v6）。
+（WebView 壳 + JS 存储桥）共用同一套前端。当前版本 1.2.0（schema v7）。
 
 ## 常用命令
 
@@ -35,10 +35,14 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
 - **迁移**：改表 = `database.py` 的 `SCHEMA_VERSION` 加 1，并在 `MIGRATIONS` 追加步骤；
   迁移自动把旧库备份为 `data/prices.backup-v<旧版本>.db`。v6 起表上没有 CHECK 约束，
   分类合法性在 `records.py` 校验。
-- **分类/平台**：`records.py` 的 `CATEGORIES` / `PLATFORMS` 是单一数据源——校验、
-  模板注入、前端下拉/配色/统计卡全部由此驱动，新增平台只改这里，无需迁移。
+- **分类/平台/类型**：`records.py` 的 `CATEGORIES` / `PLATFORMS` / `ITEM_TYPES` 是
+  单一数据源——校验、模板注入、前端下拉/配色/统计卡全部由此驱动，
+  新增平台或藏品类型只改这里，无需迁移。
+- **口径**：v7 起 `price` 拆为 `purchase_price` / `lowest_price`（NULL=未填、
+  0=真实零元，旧 0 哨兵废除）；日租 = 购入金额 ÷ 持有天数，仅前端 `app.js`
+  读时计算，不入库、不进 REST。
 - **版本**：单源 `game_ledger/__init__.py` 的 `__version__`；页脚与 APK versionName
-  自动取它，versionCode 由版本号推导（1.1.0 → 10100）。任何地方都不要硬编码版本。
+  自动取它，versionCode 由版本号推导（1.2.0 → 10200）。任何地方都不要硬编码版本。
 - **bat 脚本**：内部文案只用 ASCII（cmd 解析非 ASCII bat 易出错）、统一 CRLF；
   `if` 块内的右括号必须转义为 `^(…^)`，否则块提前闭合、后续命令变成无条件执行。
 - **数据安全**：`build.bat` 打包前把 `release\GameLedger\data` 移到一旁、构建后原样
@@ -63,8 +67,8 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
 
 ## 待办与方向（自已归档的 roadmap 沉淀）
 
-- **v1.1.0 发布收尾**：安卓重新出 APK（versionCode 推导保证可覆盖 v1.0.0）并发布
-  GitHub Release 双资产。
+- **v1.2.0 发布收尾**：安卓重新出 APK（versionCode 推导保证可覆盖 v1.0.0/v1.1.0）并
+  发布 GitHub Release 双资产（v1.1.0 起遗留）。
 - **P1**：收藏状态与流转（`status`：在藏/已出/欲购 + 出货价 + 盈亏，「已出」不计入
   总花费）；一键完整备份/恢复（zip 含 prices.db + 版本号，安卓端同能力）；
   Xbox / Switch 怀旧（NSO）/ 周边自由分类等更多平台目录。
@@ -80,5 +84,6 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
 
 - pytest 覆盖 API CRUD、CSV 往返、迁移链、分类校验、抓取解析——PS 抓取用
   `tests/fixtures/` 离线测（本网络可达性不稳定，网络层变更后需真实联网核对）。
-- 前端行为改动跑 `tests/native_smoke.mjs`；UI 改动以浏览器 390×844（移动）
-  与 1280×800（桌面）两档复核。
+- 前端行为改动先跑 `android/prepare_assets.py` 重建 www，再 `node tests/smoke_gate.mjs`
+  （native_smoke.mjs 的门禁包装，自动补 GL_WWW/GL_JSDOM_DIR）；UI 改动以浏览器
+  390×844（移动）与 1280×800（桌面）两档复核。
