@@ -27,5 +27,9 @@ android/debug.keystore
 data/prices.backup-*.db
 data/covers/
 
+# SQLite WAL 运行时副产品（用户实时数据的碎片，绝不能提交）
+data/prices.db-shm
+data/prices.db-wal
+
 # 本地计划/报告文档（不入库）
 docs/
