@@ -31,6 +31,7 @@ def prepare() -> None:
         source_presets=records.SOURCE_PRESETS,
         categories=records.CATEGORIES,
         platforms=records.PLATFORMS,
+        item_types=records.ITEM_TYPES,
     )
     # file:// 下无法使用 /static/ 绝对路径，改为相对路径
     html_text = html_text.replace("/static/", "")
@@ -40,6 +41,13 @@ def prepare() -> None:
         '<script src="app.js" defer></script>',
         '<script src="games.js" defer></script>\n    <script src="app.js" defer></script>',
     )
+    # 注入是精确字符串替换：模板 script 标签格式一旦变化会静默 no-op，
+    # 安卓端游戏目录全灭且构建/冒烟都不报错——宁可在构建期直接失败
+    if '<script src="games.js" defer></script>' not in html_text:
+        raise SystemExit(
+            "prepare_assets: games.js 注入失败——index.html 的 app.js script 标签"
+            "格式已变化，请同步更新本脚本的注入字符串"
+        )
 
     if OUT_DIR.exists():
         shutil.rmtree(OUT_DIR)

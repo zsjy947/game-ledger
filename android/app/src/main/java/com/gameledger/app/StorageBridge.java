@@ -20,6 +20,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -39,9 +40,13 @@ import java.util.regex.Pattern;
  * {"status": int, "body": object}——body 与桌面端 REST 响应完全一致
  * （{"success": bool, "data"?: ..., "message"?: ...}）。
  *
- * 表结构、迁移链（PRAGMA user_version v1→v5）与校验规则完整移植自
- * game_ledger/database.py 与 game_ledger/records.py，桌面端导出的 CSV
- * 可直接导入，数据库文件语义级兼容。
+ * 表结构、迁移链（PRAGMA user_version v1→v5 由 Helper 事务内执行、v6/v7 由
+ * db() 事务外惰性执行）与校验规则完整移植自 game_ledger/database.py 与
+ * game_ledger/records.py，桌面端导出的 CSV 可直接导入，数据库文件语义级兼容。
+ *
+ * v7 语义（与 records.py 同步）：price 拆为 purchase_price/lowest_price，
+ * NULL=未填、0=真实零元（0 哨兵废除）；新增 purchased_at/item_type/account；
+ * 旧 JSON `price` 键不再被读取（干净切换，旧数据兼容只做在 CSV 导入）。
  */
 public class StorageBridge {
 
@@ -49,15 +54,25 @@ public class StorageBridge {
 
     /** 与 game_ledger/records.py 保持一致的常量。 */
     private static final String[] VALID_CATEGORIES = {"NS", "NS2", "PS4", "PS5"};
+    private static final String[] VALID_ITEM_TYPES = {
+            "game", "digital", "console", "controller", "storage", "accessory", "membership"};
+    private static final String DEFAULT_ITEM_TYPE = "game";
+    private static final String[] ITEM_TYPE_LABELS = {
+            "实体游戏", "数字版", "主机", "手柄", "存储", "周边配件", "会员"};
     private static final int MAX_SOURCE_LENGTH = 50;
+    private static final int MAX_ACCOUNT_LENGTH = 50;
     private static final int MAX_INTRO_LENGTH = 6000;
     private static final int MAX_COVER_LENGTH = 64;
     private static final int MAX_ALIAS_LENGTH = 100;
     private static final Pattern TIMESTAMP_RE =
             Pattern.compile("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+    private static final Pattern PURCHASED_AT_RE =
+            Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    // CSV 列序：purchase_price 原位替换旧 price，4 个 v7 新列追加尾部（records.CSV_FIELDS 同源）
     private static final String[] CSV_FIELDS = {
-            "id", "category", "name", "alias", "price", "source", "cover",
-            "intro", "notes", "created_at", "updated_at",
+            "id", "category", "name", "alias", "purchase_price", "source", "cover",
+            "intro", "notes", "created_at", "updated_at", "lowest_price",
+            "purchased_at", "item_type", "account",
     };
 
     private static final String TABLE_SQL =
@@ -71,31 +86,54 @@ public class StorageBridge {
             + " updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 
     private final Helper helper;
-    private boolean v6Done = false;
+    private boolean lazyMigrationsDone = false;
 
     public StorageBridge(Context context) {
         helper = new Helper(context.getApplicationContext());
     }
 
     /**
-     * 取可写库连接，并惰性完成 v6 迁移（放宽分类 CHECK 的表重建）。
+     * 取可写库连接，并惰性完成 v6/v7 迁移（放宽 CHECK 与 price 拆分的表重建）。
      *
-     * v6 重建必须 DROP 父表，而 SQLiteOpenHelper 的 onUpgrade 运行在框架
+     * v6/v7 都要 DROP 父表，而 SQLiteOpenHelper 的 onUpgrade 运行在框架
      * 事务内、PRAGMA foreign_keys 在事务内是空操作——那会让 DROP 触发
-     * 级联清空 price_history。因此 v6 放到这里在事务外执行（与桌面端
-     * database.py 的迁移语义一致）。
+     * 级联清空 price_history。因此 v6/v7 放到这里在事务外串行执行（与桌面端
+     * database.py 的迁移语义一致）；全新安装 onCreate 建到 v5 后，首次 db()
+     * 连跑 v6+v7（对空表重建两次，成本可忽略，换取单一迁移路径）。
      */
     private SQLiteDatabase db() {
         SQLiteDatabase db = helper.getWritableDatabase();
-        if (!v6Done) {
-            v6Done = true;
+        if (!lazyMigrationsDone) {
+            lazyMigrationsDone = true;
             int version = db.getVersion();
-            if (version < Helper.SCHEMA_VERSION_V6) {
-                helper.backupBeforeMigrate(db, version);
-                migrateV6(db);
+            // Helper 目标版本是 5：打开 v6/v7 库时，框架在空 onDowngrade 之后仍会把
+            // user_version 强制写回 5（SQLiteOpenHelper 降级路径固定 setVersion），
+            // 版本号因此不可单独作为迁移依据——须按表结构判定真实 schema：
+            // 已有 purchase_price 列即 v7 已完成，只需校正被重置的版本号；
+            // 否则按真实版本号补跑 v6/v7（migrateV6 对 v6 形态表幂等）。
+            // 真实旧版本取 onDowngrade 捕获值：降级后读到的 version 已被框架重置，
+            // 拿它命名备份会把 v6 库写成 backup-v5、与 v1.1.0 升级留下的同名文件
+            // 撞号而被静默跳过——整表重建前零备份（设计 §2.3：v6 库生成 backup-v6）。
+            int realVersion = helper.realOldVersion(version);
+            if (hasColumn(db, "cartridges", "purchase_price")) {
+                db.setVersion(Helper.SCHEMA_VERSION_V7);
+            } else if (realVersion < Helper.SCHEMA_VERSION_V7) {
+                helper.backupBeforeMigrate(db, realVersion);   // 备份名带真实旧版本号
+                if (realVersion < Helper.SCHEMA_VERSION_V6) migrateV6(db);  // 置 version=6
+                migrateV7(db);                                 // 置 version=7
             }
         }
         return db;
+    }
+
+    private static boolean hasColumn(SQLiteDatabase db, String table, String column) {
+        try (Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            int nameIdx = c.getColumnIndexOrThrow("name");
+            while (c.moveToNext()) {
+                if (column.equals(c.getString(nameIdx))) return true;
+            }
+        }
+        return false;
     }
 
     /** v6：重建 cartridges 去掉 CHECK (category IN ('NS','NS2'))。 */
@@ -130,6 +168,50 @@ public class StorageBridge {
         }
         db.execSQL("PRAGMA foreign_keys = ON");
         db.setVersion(Helper.SCHEMA_VERSION_V6);
+    }
+
+    /** v7：price 拆为 purchase_price/lowest_price，新增 purchased_at/item_type/account。 */
+    private static void migrateV7(SQLiteDatabase db) {
+        db.execSQL("DROP TABLE IF EXISTS cartridges_v7"); // 清理可能的半成品
+        db.execSQL("PRAGMA foreign_keys = OFF");
+        db.execSQL(
+                "CREATE TABLE cartridges_v7 ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + " category TEXT NOT NULL,"
+                + " name TEXT NOT NULL,"
+                + " purchase_price REAL,"
+                + " lowest_price REAL,"
+                + " purchased_at TEXT NOT NULL DEFAULT '',"
+                + " item_type TEXT NOT NULL DEFAULT 'game',"
+                + " account TEXT NOT NULL DEFAULT '',"
+                + " notes TEXT NOT NULL DEFAULT '',"
+                + " created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                + " updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                + " source TEXT NOT NULL DEFAULT '',"
+                + " cover TEXT NOT NULL DEFAULT '',"
+                + " intro TEXT NOT NULL DEFAULT '',"
+                + " alias TEXT NOT NULL DEFAULT '')");
+        // 旧 0 哨兵 → NULL（v6 里 0=未填），>0 的购入花费原值保留；史低/新维度不猜测
+        db.execSQL("INSERT INTO cartridges_v7 (id, category, name, purchase_price,"
+                + " lowest_price, purchased_at, item_type, account, notes,"
+                + " created_at, updated_at, source, cover, intro, alias)"
+                + " SELECT id, category, name,"
+                + " CASE WHEN price > 0 THEN price ELSE NULL END,"
+                + " NULL, '', 'game', '',"
+                + " notes, created_at, updated_at, source, cover, intro, alias"
+                + " FROM cartridges");
+        db.execSQL("DROP TABLE cartridges");
+        db.execSQL("ALTER TABLE cartridges_v7 RENAME TO cartridges");
+        // price_history 零迁移：历史行的语义本来就是购入金额，原样承接
+        for (String sql : new String[]{
+                "CREATE INDEX IF NOT EXISTS idx_cartridges_name ON cartridges(name)",
+                "CREATE INDEX IF NOT EXISTS idx_cartridges_category ON cartridges(category)",
+                "CREATE INDEX IF NOT EXISTS idx_cartridges_updated_at ON cartridges(updated_at)",
+                "CREATE INDEX IF NOT EXISTS idx_cartridges_source ON cartridges(source)"}) {
+            db.execSQL(sql);
+        }
+        db.execSQL("PRAGMA foreign_keys = ON");
+        db.setVersion(Helper.SCHEMA_VERSION_V7);
     }
 
     /** 前端唯一入口：同步 REST 调用，永不向 JS 抛异常。 */
@@ -285,7 +367,11 @@ public class StorageBridge {
         for (String pair : query.split("&")) {
             int eq = pair.indexOf('=');
             if (eq > 0 && pair.substring(0, eq).equals(key)) {
-                return android.net.Uri.decode(pair.substring(eq + 1));
+                // 表单编码语义与桌面端 Flask request.args 一致：'+' 解为空格
+                // （前端 URLSearchParams 把空格序列化为 '+'、字面量加号为 %2B，
+                //  先替换后解码才不会误伤 %2B 还原出的加号）
+                String raw = pair.substring(eq + 1).replace('+', ' ');
+                return android.net.Uri.decode(raw);
             }
         }
         return "";
@@ -297,6 +383,8 @@ public class StorageBridge {
         String search = param(query, "search").trim();
         String category = param(query, "category").trim();
         String source = param(query, "source").trim();
+        String itemType = param(query, "item_type").trim();
+        String account = param(query, "account").trim();
 
         StringBuilder sql = new StringBuilder("SELECT * FROM cartridges WHERE 1=1");
         List<String> args = new ArrayList<>();
@@ -313,6 +401,14 @@ public class StorageBridge {
         if (!source.isEmpty()) {
             sql.append(" AND source = ?");
             args.add(source);
+        }
+        if (!itemType.isEmpty()) {
+            sql.append(" AND item_type = ?");
+            args.add(itemType);
+        }
+        if (!account.isEmpty()) {
+            sql.append(" AND account = ?");
+            args.add(account);
         }
         sql.append(" ORDER BY updated_at DESC, id DESC");
 
@@ -430,18 +526,26 @@ public class StorageBridge {
                 }
                 existing = rowToJson(c);
             }
-            double oldPrice = existing.optDouble("price", 0);
+            // 先 isNull 再 optDouble：optDouble 会把 NULL 静默吞成 0
+            Double oldPrice = Parsed.moneyOrNull(existing, "purchase_price");
             Parsed fields = Parsed.parse(body, Parsed.fromExisting(existing));
             if (fields.error != null) return new Response(400, fail(fields.error));
 
             db.execSQL(
-                    "UPDATE cartridges SET category = ?, name = ?, price = ?, notes = ?,"
-                    + " source = ?, cover = ?, intro = ?, alias = ?,"
+                    "UPDATE cartridges SET category = ?, name = ?, purchase_price = ?,"
+                    + " lowest_price = ?, purchased_at = ?, item_type = ?, account = ?,"
+                    + " notes = ?, source = ?, cover = ?, intro = ?, alias = ?,"
                     + " updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    new Object[]{fields.category, fields.name, fields.price, fields.notes,
-                            fields.source, fields.cover, fields.intro, fields.alias, id});
-            if (Math.abs(fields.price - oldPrice) > 1e-9) {
-                recordPrice(db, id, fields.price, null);
+                    new Object[]{fields.category, fields.name, fields.purchasePrice,
+                            fields.lowestPrice, fields.purchasedAt, fields.itemType,
+                            fields.account, fields.notes, fields.source, fields.cover,
+                            fields.intro, fields.alias, id});
+            // v7 历史口径：数值→数值（差值超阈值）与 NULL→数值都追加；
+            // 数值→NULL 不追加（历史是既有事实，不因清空而抹除）
+            if (fields.purchasePrice != null
+                    && (oldPrice == null
+                        || Math.abs(fields.purchasePrice - oldPrice) > 1e-9)) {
+                recordPrice(db, id, fields.purchasePrice, null);
             }
             JSONObject record;
             try (Cursor c = db.rawQuery("SELECT * FROM cartridges WHERE id = ?",
@@ -476,6 +580,42 @@ public class StorageBridge {
 
     // ── CSV 导出 / 导入 ─────────────────────────────────────────────────────
 
+    /** 把 CSV 单元格放入行载荷：缺失/空单元格不写键（交给 parse 的缺省分支归一）。 */
+    private static void putCell(JSONObject rowBody, String key, List<String> row,
+            Map<String, Integer> colIndex) throws JSONException {
+        Integer idx = colIndex.get(key);
+        if (idx == null) return;
+        String cell = idx < row.size() ? row.get(idx) : null;
+        if (cell != null && !cell.isEmpty()) rowBody.put(key, cell);
+    }
+
+    /**
+     * 旧 CSV `price` 列 → purchase_price 的浮点层映射（v1.1.0 兼容，对齐
+     * records._legacy_price_cell）：解析为 double 后 >0 保留、==0 → 缺键（NULL）；
+     * 禁止字符串层等值（v1.1.0 导出把 0.0 写成 "0.0"，手填可能是 "0"）。
+     * 解析失败/负数/非有限的原样塞回字符串，交由 parse 报「购入金额格式不正确」。
+     */
+    private static void mapLegacyPriceCell(JSONObject rowBody, List<String> row,
+            Map<String, Integer> colIndex) throws JSONException {
+        Integer idx = colIndex.get("price");
+        if (idx == null) return;
+        String cell = idx < row.size() ? row.get(idx) : null;
+        if (cell == null || cell.trim().isEmpty()) return; // 空单元格 → 未填（NULL）
+        double value;
+        try {
+            value = Double.parseDouble(cell.trim());
+        } catch (NumberFormatException e) {
+            rowBody.put("purchase_price", cell);
+            return;
+        }
+        if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) {
+            rowBody.put("purchase_price", cell); // 行级报错，不因映射放宽校验
+            return;
+        }
+        if (value > 0) rowBody.put("purchase_price", value);
+        // == 0：旧「未填」哨兵 → 缺键路径落 NULL
+    }
+
     private JSONObject exportCsv() throws JSONException {
         StringBuilder sb = new StringBuilder("\uFEFF"); // UTF-8 BOM
         sb.append(String.join(",", CSV_FIELDS)).append("\r\n");
@@ -487,8 +627,9 @@ public class StorageBridge {
                 String[] cells = new String[CSV_FIELDS.length];
                 for (int i = 0; i < CSV_FIELDS.length; i++) {
                     String key = CSV_FIELDS[i];
-                    cells[i] = key.equals("price")
-                            ? String.valueOf(row.optDouble("price", 0))
+                    // 可空数值：NULL → 空单元格（optDouble 会把 NULL 吞成 0，先 isNull）
+                    cells[i] = key.equals("purchase_price") || key.equals("lowest_price")
+                            ? (row.isNull(key) ? "" : String.valueOf(row.optDouble(key, 0)))
                             : row.optString(key, "");
                 }
                 StringBuilder line = new StringBuilder();
@@ -514,14 +655,16 @@ public class StorageBridge {
         if (text.isEmpty()) return new Response(400, fail("请选择要导入的 CSV 文件"));
 
         List<List<String>> records = parseCsv(text);
-        if (records.isEmpty()) return new Response(400, fail("CSV 缺少必需列：category、name"));
-        List<String> header = records.get(0);
+        List<String> header = records.isEmpty() ? new ArrayList<>() : records.get(0);
         Map<String, Integer> colIndex = new HashMap<>();
         for (int i = 0; i < header.size(); i++) colIndex.put(header.get(i).trim(), i);
+        // 缺列文案与桌面端 records.parse_import_csv 一致：只列出实际缺失的必需列
+        List<String> missingColumns = new ArrayList<>();
         for (String required : new String[]{"category", "name"}) {
-            if (!colIndex.containsKey(required)) {
-                return new Response(400, fail("CSV 缺少必需列：category、name"));
-            }
+            if (!colIndex.containsKey(required)) missingColumns.add(required);
+        }
+        if (!missingColumns.isEmpty()) {
+            return new Response(400, fail("CSV 缺少必需列：" + String.join("、", missingColumns)));
         }
 
         Set<String> existing = new HashSet<>();
@@ -530,8 +673,13 @@ public class StorageBridge {
         int imported = 0, skipped = 0, failed = 0;
         List<String> errors = new ArrayList<>();
         try {
-            try (Cursor c = db.rawQuery("SELECT category, name FROM cartridges", null)) {
-                while (c.moveToNext()) existing.add(c.getString(0) + "\u0001" + c.getString(1));
+            // 去重键 (category, item_type, name) 三元组——「实体+数字版各一条」场景
+            try (Cursor c = db.rawQuery(
+                    "SELECT category, item_type, name FROM cartridges", null)) {
+                while (c.moveToNext()) {
+                    existing.add(c.getString(0) + "\u0001" + c.getString(1)
+                            + "\u0001" + c.getString(2));
+                }
             }
             for (int r = 1; r < records.size(); r++) {
                 List<String> row = records.get(r);
@@ -546,13 +694,16 @@ public class StorageBridge {
                 if (!anyNonBlank) continue;
 
                 JSONObject rowBody = new JSONObject();
-                for (String key : new String[]{"category", "name", "alias", "price",
-                        "source", "cover", "intro", "notes", "created_at", "updated_at"}) {
-                    Integer idx = colIndex.get(key);
-                    if (idx != null) {
-                        String cell = idx < row.size() ? row.get(idx) : null;
-                        if (cell != null && !cell.isEmpty()) rowBody.put(key, cell);
-                    }
+                for (String key : new String[]{"category", "name", "alias",
+                        "source", "cover", "intro", "notes", "created_at", "updated_at",
+                        "lowest_price", "purchased_at", "item_type", "account"}) {
+                    putCell(rowBody, key, row, colIndex);
+                }
+                // purchase_price：新表头优先；旧文件回退 price 列（浮点层映射）
+                if (colIndex.containsKey("purchase_price")) {
+                    putCell(rowBody, "purchase_price", row, colIndex);
+                } else {
+                    mapLegacyPriceCell(rowBody, row, colIndex);
                 }
                 Parsed fields = Parsed.parse(rowBody, null);
                 if (fields.error != null) {
@@ -560,7 +711,8 @@ public class StorageBridge {
                     if (errors.size() < 10) errors.add("第" + lineNo + "行：" + fields.error);
                     continue;
                 }
-                String key = fields.category + "\u0001" + fields.name;
+                String key = fields.category + "\u0001" + fields.itemType
+                        + "\u0001" + fields.name;
                 if (existing.contains(key)) {
                     skipped++;
                     continue;
@@ -594,7 +746,11 @@ public class StorageBridge {
         ContentValues values = new ContentValues();
         values.put("category", fields.category);
         values.put("name", fields.name);
-        values.put("price", fields.price);
+        values.put("purchase_price", fields.purchasePrice); // null Double → SQL NULL
+        values.put("lowest_price", fields.lowestPrice);
+        values.put("purchased_at", fields.purchasedAt);
+        values.put("item_type", fields.itemType);
+        values.put("account", fields.account);
         values.put("notes", fields.notes);
         values.put("source", fields.source);
         values.put("cover", fields.cover);
@@ -603,7 +759,7 @@ public class StorageBridge {
         if (fields.createdAt != null) values.put("created_at", fields.createdAt);
         if (fields.updatedAt != null) values.put("updated_at", fields.updatedAt);
         long id = db.insert("cartridges", null, values);
-        recordPrice(db, id, fields.price, fields.updatedAt != null
+        recordPrice(db, id, fields.purchasePrice, fields.updatedAt != null
                 ? fields.updatedAt : fields.createdAt);
         try (Cursor c = db.rawQuery("SELECT * FROM cartridges WHERE id = ?",
                 new String[]{String.valueOf(id)})) {
@@ -612,12 +768,12 @@ public class StorageBridge {
         }
     }
 
-    /** 写入一条价格历史：仅非零价；changed_at 用于 CSV 导入保真。 */
-    private static void recordPrice(SQLiteDatabase db, long id, double price, String changedAt) {
-        if (price <= 0) return;
+    /** 写入一条价格历史：v7 起非 NULL 即写（0=真实零元照写，NULL=未填不写）；changed_at 用于 CSV 导入保真。 */
+    private static void recordPrice(SQLiteDatabase db, long id, Double price, String changedAt) {
+        if (price == null) return;
         ContentValues values = new ContentValues();
         values.put("cartridge_id", id);
-        values.put("price", price);
+        values.put("price", price.doubleValue());
         if (changedAt != null) values.put("changed_at", changedAt);
         db.insert("price_history", null, values);
     }
@@ -754,7 +910,9 @@ public class StorageBridge {
     private static final class Parsed {
         String error;
         String category, name, notes, source, cover, intro, alias;
-        double price;
+        String purchasedAt, itemType, account;
+        Double purchasePrice;  // null=未填（v7 语义：NULL=未填，0=真实零元）
+        Double lowestPrice;    // null=未填（申报口径，与购入金额不做跨字段大小校验）
         String createdAt, updatedAt;
 
         static Parsed fromExisting(JSONObject existing) {
@@ -767,38 +925,37 @@ public class StorageBridge {
                 p.cover = existing.optString("cover", "");
                 p.intro = existing.optString("intro", "");
                 p.alias = existing.optString("alias", "");
-                p.price = existing.optDouble("price", 0);
+                p.purchasePrice = moneyOrNull(existing, "purchase_price");
+                p.lowestPrice = moneyOrNull(existing, "lowest_price");
+                p.purchasedAt = existing.optString("purchased_at", "");
+                p.itemType = existing.optString("item_type", "");
+                p.account = existing.optString("account", "");
             }
             return p;
         }
 
+        /** REAL 列 NULL 读取：JSONObject.NULL 哨兵 → Java null（optDouble 会吞成 0）。 */
+        static Double moneyOrNull(JSONObject o, String key) {
+            return o.isNull(key) ? null : o.optDouble(key, 0.0);
+        }
+
         /** 返回 error 字符串，null 表示通过。 */
         static Parsed parse(JSONObject body, Parsed src) {
-            Parsed p = fromExisting(null);
-            Parsed s = src == null ? fromExisting(null) : src;
-            p.category = nonEmptyOrNull(body, "category", s.category);
-            p.name = nonEmptyOrNull(body, "name", s.name);
-            p.notes = body.has("notes") ? body.optString("notes").trim()
-                    : orEmpty(s.notes);
-            p.source = body.has("source") ? body.optString("source").trim()
-                    : orEmpty(s.source);
-            p.cover = body.has("cover") ? body.optString("cover").trim()
-                    : orEmpty(s.cover);
-            p.intro = body.has("intro") ? body.optString("intro").trim()
-                    : orEmpty(s.intro);
-            p.alias = body.has("alias") ? body.optString("alias").trim()
-                    : orEmpty(s.alias);
+            Parsed p = new Parsed();
+            Parsed s = src == null ? new Parsed() : src;
+            p.category = fallbackText(body, "category", s.category);
+            p.name = fallbackText(body, "name", s.name);
+            // 文本字段「键出现（哪怕空值/显式 null）= 覆盖」；缺键 = 保留原值
+            p.notes = overrideText(body, "notes", s.notes);
+            p.source = overrideText(body, "source", s.source);
+            p.cover = overrideText(body, "cover", s.cover);
+            p.intro = overrideText(body, "intro", s.intro);
+            p.alias = overrideText(body, "alias", s.alias);
 
-            if (p.category == null || p.category.isEmpty()) return err("分类必须为 " + String.join("、", VALID_CATEGORIES));
-            boolean valid = false;
-            for (String c : VALID_CATEGORIES) {
-                if (c.equals(p.category)) {
-                    valid = true;
-                    break;
-                }
+            if (!isValid(p.category, VALID_CATEGORIES)) {
+                return err("分类必须为 " + String.join("/", VALID_CATEGORIES));
             }
-            if (!valid) return err("分类必须为 " + String.join("、", VALID_CATEGORIES));
-            if (p.name == null || p.name.isEmpty()) return err("名称不能为空");
+            if (p.name.isEmpty()) return err("名称不能为空");
             if (p.source.length() > MAX_SOURCE_LENGTH) {
                 return err("来源不能超过 " + MAX_SOURCE_LENGTH + " 个字符");
             }
@@ -810,28 +967,58 @@ public class StorageBridge {
                 return err("别名不能超过 " + MAX_ALIAS_LENGTH + " 个字符");
             }
 
-            Object raw = body.has("price") ? body.opt("price") : s.price;
-            if (raw == null || (raw instanceof String && ((String) raw).trim().isEmpty())) {
-                p.price = 0.0;
-            } else if (raw instanceof Boolean) {
-                return err("价格格式不正确");
-            } else if (raw instanceof Number) {
-                p.price = ((Number) raw).doubleValue();
+            // 可空金额两步式判定（决策 #17）：has() 前置区分「缺键=保留原值」与
+            // 「显式 null=清空」——org.json 的 isNull 对缺键也返回 true，单用会破坏
+            // PUT 部分更新语义；旧代码的 raw == null 又永不命中显式 null（哨兵
+            // 陷阱，会把 ClassCastException 吞成 500）。本处同时修复该潜分歧。
+            Object purchase = parseMoney(body, "purchase_price", s.purchasePrice,
+                    "购入金额格式不正确");
+            if (purchase instanceof String) return err((String) purchase);
+            p.purchasePrice = (Double) purchase;
+            Object lowest = parseMoney(body, "lowest_price", s.lowestPrice,
+                    "史低格式不正确");
+            if (lowest instanceof String) return err((String) lowest);
+            p.lowestPrice = (Double) lowest;
+
+            String purchasedError = parsePurchasedAt(body, s, p);
+            if (purchasedError != null) return err(purchasedError);
+
+            // 空串视同未提供：回退 existing（新建为默认 game），与 category 的 falsy 回退同构
+            String rawType = body.has("item_type") && !body.isNull("item_type")
+                    ? body.optString("item_type").trim() : "";
+            if (rawType.isEmpty()) {
+                String fromSrc = orEmpty(s.itemType).trim();
+                p.itemType = fromSrc.isEmpty() ? DEFAULT_ITEM_TYPE : fromSrc;
             } else {
-                try {
-                    p.price = Double.parseDouble(((String) raw).trim());
-                } catch (NumberFormatException e) {
-                    return err("价格格式不正确");
-                }
+                p.itemType = rawType;
             }
-            if (Double.isNaN(p.price) || Double.isInfinite(p.price) || p.price < 0) {
-                return err("价格格式不正确");
+            if (!isValid(p.itemType, VALID_ITEM_TYPES)) {
+                return err("类型必须为 " + String.join("/", ITEM_TYPE_LABELS));
+            }
+
+            // account：键出现（哪怕空值/null）= 覆盖，空串=未指定；缺键=保留；
+            // 非字符串标量（bool/数字）= 400「账号格式不正确」，与 records.py 对齐——
+            // optString 会把 false 吞成 "false" 落库，桌面端则报错/清空
+            if (body.has("account")) {
+                if (body.isNull("account")) {
+                    p.account = "";
+                } else {
+                    Object rawAccount = body.opt("account");
+                    if (!(rawAccount instanceof String)) return err("账号格式不正确");
+                    p.account = ((String) rawAccount).trim();
+                }
+            } else {
+                p.account = orEmpty(s.account).trim();
+            }
+            if (p.account.length() > MAX_ACCOUNT_LENGTH) {
+                return err("账号不能超过 " + MAX_ACCOUNT_LENGTH + " 个字符");
             }
 
             for (String[] ts : new String[][]{
                     new String[]{"created_at", "createdAt"},
                     new String[]{"updated_at", "updatedAt"}}) {
-                String value = body.has(ts[0]) ? body.optString(ts[0]).trim() : "";
+                String value = body.has(ts[0]) && !body.isNull(ts[0])
+                        ? body.optString(ts[0]).trim() : "";
                 if (value.isEmpty()) continue;
                 if (!TIMESTAMP_RE.matcher(value).matches()) {
                     return err("时间格式需为 YYYY-MM-DD HH:MM:SS");
@@ -842,15 +1029,111 @@ public class StorageBridge {
             return p;
         }
 
+        /**
+         * 可空金额解析（records._parse_money 移植）：缺键 → 回退 existing
+         * （新建为 null）；显式 null/空白串 → null（清空）；bool/NaN/±Inf/负数/
+         * 非法字符串 → error。返回 Double（通过）或 String（错误消息）。
+         */
+        private static Object parseMoney(JSONObject body, String key, Double existing,
+                String error) {
+            if (!body.has(key)) return existing;
+            if (body.isNull(key)) return null;
+            Object raw = body.opt(key);
+            if (raw instanceof Boolean) return error;
+            if (raw instanceof Number) {
+                double v = ((Number) raw).doubleValue();
+                return isValidMoney(v) ? (Double) v : error;
+            }
+            if (raw instanceof String) {
+                String t = ((String) raw).trim();
+                if (t.isEmpty()) return null;
+                double v;
+                try {
+                    v = Double.parseDouble(t);
+                } catch (NumberFormatException e) {
+                    return error;
+                }
+                return isValidMoney(v) ? (Double) v : error;
+            }
+            return error; // JSONObject/JSONArray 等非法类型
+        }
+
+        private static boolean isValidMoney(double v) {
+            return !Double.isNaN(v) && !Double.isInfinite(v) && v >= 0;
+        }
+
+        /**
+         * 购入日期解析（records._parse_purchased_at 移植）：键出现且值为空/null
+         * = 清空；缺键 = 保留原值；非空须为真实存在的 YYYY-MM-DD（先正则后
+         * strptime，拒绝 2026-02-30 / 2026-1-1；允许未来日期）。
+         */
+        private static String parsePurchasedAt(JSONObject body, Parsed s, Parsed p) {
+            String value;
+            if (body.has("purchased_at")) {
+                value = body.isNull("purchased_at") ? "" : body.optString("purchased_at").trim();
+                if (value.isEmpty()) {
+                    p.purchasedAt = ""; // 键出现且空值 = 清空（覆盖语义）
+                    return null;
+                }
+            } else {
+                value = orEmpty(s.purchasedAt).trim();
+                if (value.isEmpty()) {
+                    p.purchasedAt = "";
+                    return null;
+                }
+            }
+            if (!PURCHASED_AT_RE.matcher(value).matches() || !isValidIsoDate(value)) {
+                return "购入日期格式需为 YYYY-MM-DD";
+            }
+            p.purchasedAt = value;
+            return null;
+        }
+
+        /** strptime("%Y-%m-%d") 等价的严格校验（lenient=false 拒绝 2026-02-30）。 */
+        private static boolean isValidIsoDate(String value) {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            fmt.setLenient(false);
+            try {
+                fmt.parse(value);
+                return true;
+            } catch (ParseException e) {
+                return false;
+            }
+        }
+
+        private static boolean isValid(String value, String[] validValues) {
+            for (String v : validValues) {
+                if (v.equals(value)) return true;
+            }
+            return false;
+        }
+
         private static Parsed err(String message) {
             Parsed p = new Parsed();
             p.error = message;
             return p;
         }
 
-        private static String nonEmptyOrNull(JSONObject body, String key, String fallback) {
-            String v = body.has(key) ? body.optString(key).trim() : "";
-            if (!v.isEmpty()) return v;
+        /**
+         * category/name 语义（records.parse_payload 的 or 链同构）：键有非空值 → 用它；
+         * 缺键/显式 null/空串 → 回退 existing；仅空白的值视为「提交了无效值」，
+         * 保留空串交给校验报错（桌面端 strip 后为空、不回退旧值，同样 400）。
+         */
+        private static String fallbackText(JSONObject body, String key, String fallback) {
+            if (body.has(key) && !body.isNull(key)) {
+                String raw = body.optString(key);
+                String v = raw.trim();
+                if (!v.isEmpty()) return v;
+                if (!raw.isEmpty()) return ""; // 空白串：不回退，走「分类/名称不能为空」
+            }
+            return fallback == null ? "" : fallback;
+        }
+
+        /** notes 等文本语义：键出现（哪怕空值/显式 null）= 覆盖；缺键 = 保留原值。 */
+        private static String overrideText(JSONObject body, String key, String fallback) {
+            if (body.has(key)) {
+                return body.isNull(key) ? "" : body.optString(key).trim();
+            }
             return fallback == null ? "" : fallback;
         }
 
@@ -864,9 +1147,12 @@ public class StorageBridge {
     private static final class Helper extends SQLiteOpenHelper {
 
         static final String DB_NAME = "prices.db";
-        static final int SCHEMA_VERSION = 5;   // Helper 负责到 v5；v6 由 StorageBridge.db() 事务外惰性执行
+        static final int SCHEMA_VERSION = 5;   // Helper 负责到 v5；v6/v7 由 StorageBridge.db() 事务外惰性执行
         static final int SCHEMA_VERSION_V6 = 6;
+        static final int SCHEMA_VERSION_V7 = 7;
         private final Context context;
+        /** onDowngrade 捕获的原始库版本（-1 = 本次打开未发生降级）。 */
+        private int downgradedFrom = -1;
 
         Helper(Context context) {
             super(context, DB_NAME, null, SCHEMA_VERSION);
@@ -899,11 +1185,19 @@ public class StorageBridge {
 
         /**
          * v6 起版本号由 StorageBridge.db() 在事务外推进（库版本会高于
-         * Helper 目标 5）。静默忽略该差异，避免被当作降级异常抛出。
+         * Helper 目标 5）。留空避免降级异常抛出；但框架在回调后仍会把
+         * user_version 写回 5，真实 schema 由 db() 按表结构重新判定——
+         * oldVersion 是降级前唯一的真实版本记录，捕获它供迁移起点与
+         * 备份命名使用（设计 §2.3：v6 库升级须生成 backup-v6 而非 backup-v5）。
          */
         @Override
         public void onDowngrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            // 有意留空：见方法注释
+            downgradedFrom = oldVersion;
+        }
+
+        /** 迁移起点的真实旧版本：降级路径用 onDowngrade 捕获值，否则即当前 user_version。 */
+        int realOldVersion(int version) {
+            return Math.max(version, downgradedFrom);
         }
 
         /** 迁移前备份旧库（与 database.py 行为一致）；空库/失败不阻塞迁移。 */
