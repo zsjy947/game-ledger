@@ -18,110 +18,158 @@
     </script>
     <link rel="stylesheet" href="/static/style.css">
     <script>
-        /* 服务端注入：来源预设/分类与平台配置/版本号（前后端单一数据源） */
+        /* 服务端注入：来源预设/分类与平台配置/藏品类型/版本号（前后端单一数据源） */
         window.__APP__ = {
             version: "{{ version }}",
             sourcePresets: {{ source_presets | tojson }},
             categories: {{ categories | tojson }},
-            platforms: {{ platforms | tojson }}
+            platforms: {{ platforms | tojson }},
+            itemTypes: {{ item_types | tojson }}
         };
     </script>
 </head>
 <body>
-    <div class="container">
-        <!-- 品牌页眉 -->
-        <header>
-            <div class="brand">
-                <span class="brand-logo" aria-hidden="true">
-                    <svg viewBox="0 0 48 48" width="40" height="40">
-                        <rect x="2" y="2" width="44" height="44" rx="11" fill="#e60012"/>
-                        <rect x="14" y="11" width="20" height="26" rx="3" fill="#fff" opacity="0.95"/>
-                        <rect x="17" y="15" width="14" height="9" rx="1.5" fill="#0f1117"/>
-                        <rect x="17" y="28" width="9" height="3" rx="1.5" fill="#ffd9dc"/>
-                        <rect x="17" y="33" width="14" height="2" rx="1" fill="#ffd9dc" opacity="0.6"/>
-                    </svg>
-                </span>
-                <div class="brand-text">
-                    <h1>游戏藏品账本</h1>
+    <!-- 双端同一 DOM 骨架，布局由断点切换（style.css ≤720px）：
+         桌面 ≥721px — 左侧常驻边栏（品牌/筛选/操作）+ 主区（统计行/分布/9 列表格）；
+         移动 ≤720px — 边栏拆为「顶部品牌栏 + 底部筛选抽屉」，主区走卡片流。 -->
+    <div class="shell">
+        <!-- 侧栏：桌面常驻面板；移动端 .side-filters 以底部抽屉形态滑出 -->
+        <aside class="sidebar">
+            <header class="side-head">
+                <div class="brand">
+                    <span class="brand-logo" aria-hidden="true">
+                        <svg viewBox="0 0 48 48" width="34" height="34">
+                            <rect x="2" y="2" width="44" height="44" rx="11" fill="#e60012"/>
+                            <rect x="14" y="11" width="20" height="26" rx="3" fill="#fff" opacity="0.95"/>
+                            <rect x="17" y="15" width="14" height="9" rx="1.5" fill="#0f1117"/>
+                            <rect x="17" y="28" width="9" height="3" rx="1.5" fill="#ffd9dc"/>
+                            <rect x="17" y="33" width="14" height="2" rx="1" fill="#ffd9dc" opacity="0.6"/>
+                        </svg>
+                    </span>
+                    <div class="brand-text">
+                        <h1>游戏藏品账本</h1>
+                    </div>
+                </div>
+                <button id="themeToggle" class="btn btn-outline theme-toggle" type="button" title="切换浅色模式" aria-label="切换深色/浅色主题">
+                    <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+                    <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+                </button>
+            </header>
+
+            <!-- 筛选与操作：桌面=边栏常驻面板；移动=底部抽屉（filterToggle/.open 驱动，
+                 遮罩用 body.sheet-open::after，点外部/ESC/系统返回键均可关闭） -->
+            <div class="side-filters" id="filterPanel">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="sheet-head">
+                    <span class="sheet-title">筛选与排序</span>
+                    <button class="modal-close sheet-close" id="filterClose" type="button" aria-label="关闭筛选">&times;</button>
+                </div>
+                <div class="side-filters-grid">
+                    <label class="side-field">
+                        <span>分类</span>
+                        <select id="categoryFilter" aria-label="分类筛选"></select>
+                    </label>
+                    <label class="side-field">
+                        <span>类型</span>
+                        <select id="itemTypeFilter" aria-label="类型筛选"></select>
+                    </label>
+                    <label class="side-field">
+                        <span>账号</span>
+                        <select id="accountFilter" aria-label="账号筛选">
+                            <option value="">全部账号</option>
+                        </select>
+                    </label>
+                    <label class="side-field">
+                        <span>来源</span>
+                        <select id="sourceFilter" aria-label="来源筛选">
+                            <option value="">全部来源</option>
+                        </select>
+                    </label>
+                    <label class="side-field side-field-sort">
+                        <span>排序</span>
+                        <select id="mobileSort" aria-label="排序">
+                            <option value="updated_at">最近更新</option>
+                            <option value="name">按名称</option>
+                            <option value="purchase_price">按购入金额</option>
+                            <option value="lowest_price">按史低</option>
+                            <option value="daily_rent">按日租</option>
+                        </select>
+                    </label>
+                    <button id="resetBtn" class="btn btn-outline">重置</button>
+                </div>
+                <div class="side-actions">
+                    <button id="exportBtn" class="btn btn-outline" title="导出全部记录为 CSV（15 列 v1.2 格式，可用 Excel 打开；旧版本 App 导入会丢失史低/购入日期/类型/账号等新字段）">导出 CSV</button>
+                    <button id="importBtn" class="btn btn-outline" title="从 CSV 批量导入（分类+类型+名称重复的自动跳过；兼容 v1.1.0 旧 price 列格式）">导入 CSV</button>
+                    <input type="file" id="importFile" accept=".csv,text/csv" hidden>
+                    <button id="addBtn" class="btn btn-primary">＋ 新增</button>
                 </div>
             </div>
-            <button id="themeToggle" class="btn btn-outline theme-toggle" type="button" title="切换浅色模式" aria-label="切换深色/浅色主题">
-                <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-                <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-            </button>
-        </header>
+        </aside>
 
-        <!-- 搜索 & 操作栏：移动端搜索置顶，筛选折叠（见 style.css ≤720px 断点） -->
-        <div class="toolbar">
-            <div class="search-group">
-                <input type="text" id="searchInput" placeholder="🔍 搜索名称…" autocomplete="off">
-                <button id="searchBtn" class="btn btn-secondary">搜索</button>
-                <button id="filterToggle" class="btn btn-outline" type="button" aria-expanded="false">筛选</button>
+        <main class="main">
+            <!-- 搜索行 + 生效筛选 chips（移动端可见：抽屉收起后仍能看到生效中的条件） -->
+            <div class="listbar">
+                <div class="search-group">
+                    <input type="text" id="searchInput" placeholder="🔍 搜索名称…" autocomplete="off">
+                    <button id="searchBtn" class="btn btn-secondary">搜索</button>
+                    <button id="filterToggle" class="btn btn-outline" type="button" aria-controls="filterPanel" aria-expanded="false">筛选</button>
+                </div>
+                <div class="active-chips" id="activeChips"></div>
             </div>
-            <div class="filter-panel" id="filterPanel">
-                <select id="categoryFilter" aria-label="分类筛选"></select>
-                <select id="sourceFilter" aria-label="来源筛选">
-                    <option value="">全部来源</option>
-                </select>
-                <select id="mobileSort" aria-label="排序">
-                    <option value="updated_at">最近更新</option>
-                    <option value="name">按名称</option>
-                    <option value="price">按价格</option>
-                </select>
-                <button id="resetBtn" class="btn btn-outline">重置</button>
-            </div>
-            <div class="toolbar-actions">
-                <button id="exportBtn" class="btn btn-outline" title="导出全部记录为 CSV（可用 Excel 打开）">导出 CSV</button>
-                <button id="importBtn" class="btn btn-outline" title="从 CSV 批量导入（分类+名称重复的自动跳过）">导入 CSV</button>
-                <input type="file" id="importFile" accept=".csv,text/csv" hidden>
-                <button id="addBtn" class="btn btn-primary">＋ 新增</button>
-            </div>
-        </div>
 
-        <!-- 统计卡片：总记录 + 各分类（JS 按 __APP__.categories 动态生成）+ 总花费 -->
-        <div class="stat-cards" id="statCards">
-            <div class="stat-card">
-                <span class="stat-label">总记录</span>
-                <span class="stat-value" id="statTotal">-</span>
+            <!-- 统计：桌面=一行五卡（多列统计）；移动=横滑 chips（花费/日租提前，
+                 order 由 CSS 调整）。口径注记文案由 app.js 顶部常量统一注入（.stat-note） -->
+            <div class="stat-cards" id="statCards">
+                <div class="stat-card stat-total">
+                    <span class="stat-label">总记录</span>
+                    <span class="stat-value" id="statTotal">-</span>
+                </div>
+                <div class="stat-card accent-cost">
+                    <span class="stat-label">总花费</span>
+                    <span class="stat-value" id="statCost">-</span>
+                </div>
+                <div class="stat-card accent-rent" id="statDailyRentCard">
+                    <span class="stat-label">总计日租</span>
+                    <span class="stat-value" id="statDailyRent">-</span>
+                    <span class="stat-note" id="statDailyRentNote"></span>
+                </div>
             </div>
-            <div class="stat-card accent-cost">
-                <span class="stat-label">总花费</span>
-                <span class="stat-value" id="statCost">-</span>
+
+            <!-- 来源分布 / 账号分布（JS 按当前筛选集生成；移动端横向滚动） -->
+            <div class="stats" id="statsBar"></div>
+            <div class="stats" id="accountBar"></div>
+
+            <!-- 数据表格（桌面 9 列）：购入/史低为两个独立口径，日租由前端读时计算 -->
+            <div class="table-wrapper">
+                <table id="cartridgeTable">
+                    <thead>
+                        <tr>
+                            <th class="cover-col">封面</th>
+                            <th class="sortable" data-sort="category">分类·类型</th>
+                            <th class="sortable" data-sort="name">名称</th>
+                            <th class="sortable" data-sort="purchase_price" id="thPurchase">购入</th>
+                            <th class="sortable" data-sort="lowest_price">史低</th>
+                            <th class="sortable" data-sort="daily_rent" id="thDailyRent">日租</th>
+                            <th class="sortable" data-sort="source">来源·账号</th>
+                            <th class="sortable" data-sort="updated_at">更新时间</th>
+                            <th class="actions-col">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tableBody">
+                        <tr><td colspan="9" class="empty-state">暂无数据，点击「＋ 新增」开始添加</td></tr>
+                    </tbody>
+                </table>
             </div>
-        </div>
 
-        <!-- 来源分布 -->
-        <div class="stats" id="statsBar"></div>
-
-        <!-- 数据表格 -->
-        <div class="table-wrapper">
-            <table id="cartridgeTable">
-                <thead>
-                    <tr>
-                        <th class="cover-col">封面</th>
-                        <th class="sortable" data-sort="category">分类</th>
-                        <th class="sortable" data-sort="name">名称</th>
-                        <th class="sortable" data-sort="price">价格</th>
-                        <th class="sortable" data-sort="source">来源</th>
-                        <th>备注</th>
-                        <th class="sortable" data-sort="updated_at">更新时间</th>
-                        <th class="actions-col">操作</th>
-                    </tr>
-                </thead>
-                <tbody id="tableBody">
-                    <tr><td colspan="8" class="empty-state">暂无数据，点击「＋ 新增」开始添加</td></tr>
-                </tbody>
-            </table>
-        </div>
-
-        <!-- 移动端卡片列表（≤720px 显示，替代 8 列表格） -->
-        <div class="card-list" id="cardList"></div>
+            <!-- 移动端卡片列表（≤720px 显示，替代 9 列表格） -->
+            <div class="card-list" id="cardList"></div>
+        </main>
     </div>
 
     <!-- 移动端浮动新增按钮（≤720px 显示） -->
     <button id="fabAdd" class="fab" type="button" aria-label="新增">＋</button>
 
-    <!-- 模态框：新增 / 编辑 -->
+    <!-- 模态框：新增 / 编辑（字段分组 fieldset：桌面两列网格，移动全屏 sheet 单列） -->
     <div class="modal-overlay" id="modalOverlay">
         <div class="modal">
             <div class="modal-header">
@@ -130,43 +178,80 @@
             </div>
             <form id="cartridgeForm">
                 <input type="hidden" id="editId">
-                <div class="form-group">
-                    <label for="formCategory">分类 <span class="required">*</span></label>
-                    <select id="formCategory" required></select>
-                </div>
-                <div class="form-group suggest-wrapper">
-                    <label for="formName">名称 <span class="required">*</span> <span class="label-hint">（输入名称可联想已有记录与内置游戏库）</span></label>
-                    <input type="text" id="formName" placeholder="输入名称" required autocomplete="off">
-                    <div class="suggest-dropdown" id="suggestDropdown"></div>
-                </div>
-                <div class="form-group game-link-group" id="gameLinkGroup">
-                    <label>游戏库关联</label>
-                    <div class="game-chip" id="gameChip" style="display:none;">
-                        <img class="game-chip-cover" id="gameChipCover" alt="">
-                        <div class="game-chip-text">
-                            <span class="game-chip-title" id="gameChipTitle"></span>
-                            <span class="game-chip-meta" id="gameChipMeta"></span>
-                        </div>
-                        <button type="button" class="game-chip-remove" id="gameChipRemove" title="取消关联">&times;</button>
+                <fieldset class="form-section">
+                    <legend>基础信息</legend>
+                    <div class="form-grid">
+                    <div class="form-group">
+                        <label for="formCategory">分类 <span class="required">*</span></label>
+                        <select id="formCategory" required></select>
                     </div>
-                </div>
-                <div class="form-group">
-                    <label for="formAlias">别名</label>
-                    <input type="text" id="formAlias" placeholder="填写常用别名（可选，如「野炊」）…" maxlength="100" autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label for="formPrice">价格 (¥)</label>
-                    <input type="number" id="formPrice" placeholder="0.00" step="0.01" min="0">
-                </div>
-                <div class="form-group">
-                    <label for="formSource">来源</label>
-                    <select id="formSource"></select>
-                    <input type="text" id="formSourceCustom" class="source-custom-input" placeholder="填写来源名称…" maxlength="50" autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label for="formNotes">备注</label>
-                    <textarea id="formNotes" rows="3" placeholder="可选备注信息…"></textarea>
-                </div>
+                    <div class="form-group">
+                        <label for="formItemType">类型</label>
+                        <select id="formItemType"></select>
+                    </div>
+                    <div class="form-group suggest-wrapper span-2">
+                        <label for="formName">名称 <span class="required">*</span> <span class="label-hint">（输入名称可联想已有记录与内置游戏库）</span></label>
+                        <input type="text" id="formName" placeholder="输入名称" required autocomplete="off">
+                        <div class="suggest-dropdown" id="suggestDropdown"></div>
+                    </div>
+                    <div class="form-group span-2">
+                        <label for="formAlias">别名</label>
+                        <input type="text" id="formAlias" placeholder="填写常用别名（可选，如「野炊」）…" maxlength="100" autocomplete="off">
+                    </div>
+                    </div><!-- /.form-grid -->
+                </fieldset>
+                <fieldset class="form-section">
+                    <legend>花费</legend>
+                    <div class="form-grid">
+                    <div class="form-group">
+                        <label for="formPurchasePrice">购入金额 (¥) <span class="label-hint">（未填=不计入花费；0 表示免费）</span></label>
+                        <input type="number" id="formPurchasePrice" placeholder="未填可留空" step="0.01" min="0" inputmode="decimal">
+                    </div>
+                    <div class="form-group">
+                        <label for="formLowestPrice">史低 (¥) <span class="label-hint">（可选，全渠道历史最低卖过多少；与购入金额互不校验大小）</span></label>
+                        <input type="number" id="formLowestPrice" placeholder="未填可留空" step="0.01" min="0" inputmode="decimal">
+                    </div>
+                    <div class="form-group">
+                        <label for="formPurchasedAt">购入日期 <span class="label-hint">（留空则日租按录入日期起算）</span></label>
+                        <input type="date" id="formPurchasedAt">
+                    </div>
+                    </div><!-- /.form-grid -->
+                </fieldset>
+                <fieldset class="form-section">
+                    <legend>归属</legend>
+                    <div class="form-grid">
+                    <div class="form-group">
+                        <label for="formAccount">账号 <span class="label-hint">（可选，如「港服主号」；输入时联想已有账号）</span></label>
+                        <input type="text" id="formAccount" placeholder="归属账号" maxlength="50" autocomplete="off" list="accountList">
+                        <datalist id="accountList"></datalist>
+                    </div>
+                    <div class="form-group">
+                        <label for="formSource">来源</label>
+                        <select id="formSource"></select>
+                        <input type="text" id="formSourceCustom" class="source-custom-input" placeholder="填写来源名称…" maxlength="50" autocomplete="off">
+                    </div>
+                    </div><!-- /.form-grid -->
+                </fieldset>
+                <fieldset class="form-section">
+                    <legend>附加</legend>
+                    <div class="form-grid">
+                    <div class="form-group game-link-group span-2" id="gameLinkGroup">
+                        <label>游戏库关联 <span class="label-hint">（仅实体/数字版游戏提供入口；已关联的封面与介绍会保留）</span></label>
+                        <div class="game-chip" id="gameChip" style="display:none;">
+                            <img class="game-chip-cover" id="gameChipCover" alt="">
+                            <div class="game-chip-text">
+                                <span class="game-chip-title" id="gameChipTitle"></span>
+                                <span class="game-chip-meta" id="gameChipMeta"></span>
+                            </div>
+                            <button type="button" class="game-chip-remove" id="gameChipRemove" title="取消关联">&times;</button>
+                        </div>
+                    </div>
+                    <div class="form-group span-2">
+                        <label for="formNotes">备注</label>
+                        <textarea id="formNotes" rows="3" placeholder="可选备注信息…"></textarea>
+                    </div>
+                    </div><!-- /.form-grid -->
+                </fieldset>
                 <div class="form-actions">
                     <button type="button" class="btn btn-outline" id="cancelBtn">取消</button>
                     <button type="submit" class="btn btn-primary" id="submitBtn">保存</button>
@@ -189,7 +274,7 @@
         </div>
     </div>
 
-    <!-- 详情弹窗 -->
+    <!-- 详情：桌面=右侧抽屉（列表保持可见，可连续点选对比）；移动=底部 sheet -->
     <div class="modal-overlay" id="detailOverlay">
         <div class="modal modal-detail">
             <div class="modal-header">
@@ -219,7 +304,7 @@
     <!-- Toast 提示 -->
     <div class="toast" id="toast"></div>
 
-    <!-- 页脚：名称 + 版本 -->
+    <!-- 页脚：名称 + 版本（双端共用，位于文档流底部） -->
     <footer class="footer">
         <div class="footer-inner">
             <span>游戏藏品账本 <code class="version">v{{ version }}</code></span>

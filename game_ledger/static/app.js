@@ -6,12 +6,25 @@
 const SOURCE_PRESETS = window.__APP__.sourcePresets || [];
 const CATEGORIES = window.__APP__.categories || []; // [{value,label,class,platform}]
 const PLATFORMS = window.__APP__.platforms || [];   // [{value,label,class}] 顶端统计卡按此汇总
+const ITEM_TYPES = window.__APP__.itemTypes || [];  // [{value,label,class}] 藏品类型（v7 正交维度）
+const ITEM_TYPE_MAP = {};
+for (const t of ITEM_TYPES) ITEM_TYPE_MAP[t.value] = t;
+// 默认类型：与 records.DEFAULT_ITEM_TYPE 对应（注入链只传 ITEM_TYPES，首项即默认值）
+const DEFAULT_ITEM_TYPE_FALLBACK = ITEM_TYPES[0] ? ITEM_TYPES[0].value : "game";
 const SOURCE_CUSTOM = "__custom__";
 const SOURCE_CLASS = {
     "拼多多福袋": "src-fudai",
     "拼多多V3": "src-v3",
     "支付宝刷券": "src-zfb",
 };
+
+// 口径注记文案（单一文案源：桌面 tooltip 与卡片/详情副文本共用，不散落模板字符串）
+const NOTE_DAILY_RENT = "购入金额 ÷ 持有天数（未填购入日期按录入日起算）";
+const NOTE_TOTAL_DAILY = "总购入 ÷ 首购至今天数（整体日均持有成本）";
+const NOTE_TOTAL_COST = "只统计已填购入金额的记录（未填不计，0 元照计）";
+
+// 日租等数值排序字段：null（未填）恒排最后，不参与方向翻转
+const NUMERIC_SORT_FIELDS = new Set(["purchase_price", "lowest_price", "daily_rent"]);
 
 // 安卓壳（file:// 协议）下走原生存储桥；?native=1 供浏览器模拟测试
 const NATIVE_MODE =
@@ -89,11 +102,16 @@ const $ = (sel) => document.querySelector(sel);
 const tableBody = $("#tableBody");
 const cardList = $("#cardList");
 const statsBar = $("#statsBar");
+const accountBar = $("#accountBar");
 const searchInput = $("#searchInput");
 const categoryFilter = $("#categoryFilter");
+const itemTypeFilter = $("#itemTypeFilter");
+const accountFilter = $("#accountFilter");
 const sourceFilter = $("#sourceFilter");
 const filterToggle = $("#filterToggle");
 const filterPanel = $("#filterPanel");
+const filterClose = $("#filterClose");
+const activeChips = $("#activeChips");
 const mobileSort = $("#mobileSort");
 const fabAdd = $("#fabAdd");
 const modalOverlay = $("#modalOverlay");
@@ -104,7 +122,12 @@ const detailOverlay = $("#detailOverlay");
 const toast = $("#toast");
 const formName = $("#formName");
 const formAlias = $("#formAlias");
-const formPrice = $("#formPrice");
+const formPurchasePrice = $("#formPurchasePrice");
+const formLowestPrice = $("#formLowestPrice");
+const formPurchasedAt = $("#formPurchasedAt");
+const formItemType = $("#formItemType");
+const formAccount = $("#formAccount");
+const accountDatalist = $("#accountList");
 const formCategory = $("#formCategory");
 const formSource = $("#formSource");
 const formSourceCustom = $("#formSourceCustom");
@@ -113,6 +136,7 @@ const themeToggle = $("#themeToggle");
 const editIdInput = $("#editId");
 const submitBtn = $("#submitBtn");
 const suggestDropdown = $("#suggestDropdown");
+const gameLinkGroup = $("#gameLinkGroup");
 const gameChip = $("#gameChip");
 const gameChipTitle = $("#gameChipTitle");
 const gameChipMeta = $("#gameChipMeta");
@@ -142,6 +166,19 @@ function buildSourceOptions() {
     refreshSourceFilter();
 }
 
+/** 类型选项：筛选与表单两处下拉共用 __APP__.itemTypes 配置。 */
+function buildItemTypeOptions() {
+    for (const select of [itemTypeFilter, formItemType]) {
+        select.innerHTML = "";
+        select.appendChild(
+            new Option(select === formItemType ? "请选择类型" : "全部类型", "")
+        );
+        for (const t of ITEM_TYPES) {
+            select.appendChild(new Option(t.label, t.value));
+        }
+    }
+}
+
 /** 来源筛选下拉 = 预设来源 + 记录里出现过的自定义来源（此前只填了「全部来源」，筛选形同虚设） */
 function refreshSourceFilter() {
     const current = sourceFilter.value;
@@ -154,7 +191,40 @@ function refreshSourceFilter() {
     for (const s of sources) {
         sourceFilter.appendChild(new Option(s, s));
     }
-    sourceFilter.value = sources.has(current) ? current : "";
+    // 用户已选的来源不在当前筛选结果集时保留原值（组合筛选交集为空是真实状态，
+    // 静默重置会让生效 chips 与下拉失配、后续操作悄悄丢掉该条件）
+    if (current && !sources.has(current)) {
+        sourceFilter.appendChild(new Option(current, current));
+    }
+    sourceFilter.value = current;
+}
+
+/** 账号筛选下拉 + 表单 datalist：选项 = 当前记录集里出现过的 distinct 账号
+ * （无预设常量，与来源同构；自由短文本，不建账号表）。 */
+function refreshAccountOptions() {
+    const current = accountFilter.value;
+    const accounts = new Set();
+    for (const c of cartridges) {
+        if (c.account) accounts.add(c.account);
+    }
+    accountFilter.innerHTML = "";
+    accountFilter.appendChild(new Option("全部账号", ""));
+    for (const a of accounts) {
+        accountFilter.appendChild(new Option(a, a));
+    }
+    // 用户已选的账号不在当前筛选结果集时保留原值（组合筛选交集为空是真实状态，
+    // 静默重置会让生效 chips 与下拉失配、后续操作悄悄丢掉该条件）
+    if (current && !accounts.has(current)) {
+        accountFilter.appendChild(new Option(current, current));
+    }
+    accountFilter.value = current;
+
+    accountDatalist.innerHTML = "";
+    for (const a of accounts) {
+        const opt = document.createElement("option");
+        opt.value = a;
+        accountDatalist.appendChild(opt);
+    }
 }
 
 function sourceClass(name) {
@@ -164,6 +234,12 @@ function sourceClass(name) {
 function syncSourceCustomVisibility() {
     formSourceCustom.style.display =
         formSource.value === SOURCE_CUSTOM ? "block" : "none";
+}
+
+/** 游戏库关联组仅在实体/数字版游戏显示（设计 §4.3：其余类型隐藏入口，存量数据保留）。 */
+function syncGameLinkVisibility() {
+    const show = formItemType.value === "game" || formItemType.value === "digital";
+    gameLinkGroup.style.display = show ? "" : "none";
 }
 
 /** 根据记录里的来源值回填表单（预设 → 下拉；自定义 → 其他 + 文本框）。 */
@@ -330,23 +406,60 @@ function showToast(message, type = "success") {
 async function loadData() {
     const search = searchInput.value.trim();
     const category = categoryFilter.value;
+    const itemType = itemTypeFilter.value;
+    const account = accountFilter.value;
     const source = sourceFilter.value;
     const params = new URLSearchParams();
     if (search) params.set("search", search);
     if (category) params.set("category", category);
+    if (itemType) params.set("item_type", itemType);
+    if (account) params.set("account", account);
     if (source) params.set("source", source);
 
     const result = await api(`/api/cartridges?${params.toString()}`);
+    renderActiveChips(); // 生效筛选 chips（移动端抽屉收起后仍可见可移除）
     if (result.success) {
         cartridges = result.data;
         sortData();
         renderTable();
         refreshSourceFilter(); // 记录里的自定义来源进筛选下拉
+        refreshAccountOptions(); // 记录里的账号进筛选下拉与表单 datalist
     }
 }
 
+/** 生效筛选 chips：搜索/分类/类型/账号/来源各生成一枚可移除胶囊
+ *  （值是用户自由文本，渲染点全部经 esc()）。桌面端 CSS 隐藏（筛选常驻边栏）。 */
+function renderActiveChips() {
+    const typeInfo = itemTypeFilter.value ? ITEM_TYPE_MAP[itemTypeFilter.value] : null;
+    const chips = [
+        ["search", "搜索", searchInput.value.trim()],
+        ["category", "分类", categoryFilter.value],
+        ["itemType", "类型", typeInfo ? typeInfo.label : itemTypeFilter.value],
+        ["account", "账号", accountFilter.value],
+        ["source", "来源", sourceFilter.value],
+    ].filter(([, , value]) => value);
+    activeChips.innerHTML = chips
+        .map(
+            ([key, label, value]) =>
+                `<button type="button" class="chip" data-clear="${key}" title="移除筛选：${esc(label)}"><span>${esc(label)}：${esc(value)}</span><span class="chip-x" aria-hidden="true">×</span></button>`
+        )
+        .join("");
+}
+
 function sortData() {
+    const numeric = NUMERIC_SORT_FIELDS.has(sortField);
     cartridges.sort((a, b) => {
+        if (numeric) {
+            // 日租无存储键，按 dailyRent() 读时计算；未填（null）恒排最后
+            const va =
+                sortField === "daily_rent" ? dailyRent(a) : a[sortField];
+            const vb =
+                sortField === "daily_rent" ? dailyRent(b) : b[sortField];
+            if (va == null && vb == null) return 0;
+            if (va == null) return 1;
+            if (vb == null) return -1;
+            return sortDir === "asc" ? va - vb : vb - va;
+        }
         let va = a[sortField];
         let vb = b[sortField];
         if (va == null) va = "";
@@ -362,12 +475,35 @@ function sortData() {
     });
 }
 
+/** 类型标签 HTML：label 来自注入的 ITEM_TYPES（全部渲染点经 esc）。
+ *  未知值回退实体游戏（与后端 parse_payload 的默认回退一致）。 */
+function typeTagHtml(itemType) {
+    const info = ITEM_TYPE_MAP[itemType] || ITEM_TYPE_MAP.game;
+    return info ? `<span class="type-tag ${info.class}">${esc(info.label)}</span>` : "";
+}
+
+/** 金额单元格：未填（NULL）→ 灰「—」，有值 → ¥x.xx（0 是真实零元照常显示）。 */
+function moneyCell(v) {
+    return v == null ? '<span class="muted">—</span>' : `¥${formatPrice(v)}`;
+}
+
+/** 日租有值部分的展示 markup（表格与详情共用；卡片用 ☕ 变体）。 */
+function rentValueHtml(rent) {
+    return `¥${formatPrice(rent)}<span class="rent-unit">/天</span>`;
+}
+
+/** 日租单元格：无购入金额 → 灰「—」；有 → 主题色 ¥x.xx/天（读时计算）。 */
+function rentCell(record) {
+    const rent = dailyRent(record);
+    return rent == null ? '<span class="muted">—</span>' : rentValueHtml(rent);
+}
+
 function renderTable() {
     renderStats();
 
     if (cartridges.length === 0) {
         tableBody.innerHTML =
-            '<tr><td colspan="8" class="empty-state">暂无数据，点击「＋ 新增」开始添加</td></tr>';
+            '<tr><td colspan="9" class="empty-state">暂无数据，点击「＋ 新增」开始添加</td></tr>';
         cardList.innerHTML =
             '<div class="empty-state card-empty">暂无数据，点右下角 ＋ 开始添加</div>';
         return;
@@ -384,7 +520,7 @@ function renderTable() {
                             : ""
                     }</div>
                 </td>
-                <td class="category-cell"><span class="category-tag ${c.category.toLowerCase()}">${esc(c.category)}</span></td>
+                <td class="category-cell"><span class="category-tag ${c.category.toLowerCase()}">${esc(c.category)}</span>${typeTagHtml(c.item_type)}</td>
                 <td>
                     <span class="name-link" data-id="${c.id}" title="查看详情">${esc(c.name)}</span>${
                         c.alias
@@ -392,13 +528,18 @@ function renderTable() {
                             : ""
                     }
                 </td>
-                <td class="price-cell">¥${formatPrice(c.price)}</td>
-                <td>${
+                <td class="price-cell">${moneyCell(c.purchase_price)}</td>
+                <td class="price-cell">${moneyCell(c.lowest_price)}</td>
+                <td class="rent-cell">${rentCell(c)}</td>
+                <td class="src-account-cell">${
                     c.source
                         ? `<span class="source-tag ${sourceClass(c.source)}">${esc(c.source)}</span>`
-                        : '<span class="muted">—</span>'
-                }</td>
-                <td class="notes-cell" title="${esc(c.notes || "")}">${esc(c.notes || "-")}</td>
+                        : ""
+                }${
+                    c.account
+                        ? `<span class="account-line">${esc(c.account)}</span>`
+                        : ""
+                }${!c.source && !c.account ? '<span class="muted">—</span>' : ""}</td>
                 <td>${formatDate(c.updated_at)}</td>
                 <td class="actions-col">
                     <button class="btn btn-secondary btn-sm edit-btn" data-id="${c.id}">编辑</button>
@@ -415,11 +556,13 @@ function renderTable() {
     bindRecordEvents(cardList);
 }
 
-/** 窄屏卡片列表：封面 + 名称/别名 + 价格/来源/时间 + 操作。 */
+/** 窄屏卡片列表：封面 + 名称/别名 + 花费行（购入·史低·日租）+ 来源·账号·时间 + 操作。 */
 function renderCards() {
     cardList.innerHTML = cartridges
         .map(
-            (c) => `
+            (c) => {
+                const rent = dailyRent(c);
+                return `
         <div class="card-item">
             <div class="card-cover">
                 <div class="cover-thumb${c.cover ? "" : " empty"}">${
@@ -431,7 +574,7 @@ function renderCards() {
             <div class="card-main">
                 <div class="card-title-row">
                     <span class="name-link" data-id="${c.id}">${esc(c.name)}</span>
-                    <span class="category-tag ${c.category.toLowerCase()}">${esc(c.category)}</span>
+                    <span class="card-tags"><span class="category-tag ${c.category.toLowerCase()}">${esc(c.category)}</span>${typeTagHtml(c.item_type)}</span>
                 </div>
                 ${
                     c.alias
@@ -443,21 +586,24 @@ function renderCards() {
                         ? `<div class="card-notes" title="${esc(c.notes)}">${esc(c.notes)}</div>`
                         : ""
                 }
-                <div class="card-meta-row">
-                    <span class="card-price">¥${formatPrice(c.price)}</span>
-                    ${
-                        c.source
-                            ? `<span class="source-tag ${sourceClass(c.source)}">${esc(c.source)}</span>`
-                            : ""
+                <div class="card-cost-row">
+                    <span class="card-cost">购 ${moneyCell(c.purchase_price)}</span>
+                    <span class="card-cost">低 ${moneyCell(c.lowest_price)}</span>${
+                        rent == null
+                            ? ""
+                            : `<span class="card-rent">☕${formatPrice(rent)}/天</span>`
                     }
                 </div>
-                <div class="card-date">${formatDate(c.updated_at)}</div>
+                <div class="card-date">${
+                    [c.source, c.account].filter(Boolean).map(esc).join(" · ")
+                }${c.source || c.account ? " · " : ""}${formatDate(c.updated_at)}</div>
             </div>
             <div class="card-actions">
                 <button class="btn-icon edit-btn" data-id="${c.id}" aria-label="编辑" title="编辑">✎</button>
                 <button class="btn-icon btn-icon-danger delete-btn" data-id="${c.id}" aria-label="删除" title="删除">✕</button>
             </div>
-        </div>`
+        </div>`;
+            }
         )
         .join("");
 }
@@ -477,12 +623,13 @@ function bindRecordEvents(scope) {
 
 let statCardsBuilt = false;
 
-/** 按大平台配置生成统计卡（总记录、各平台、总花费），只建一次。 */
+/** 按大平台配置生成统计卡（总记录、各平台），并注入口径注记，只建一次。 */
 function ensureStatCards() {
     if (statCardsBuilt) return;
     statCardsBuilt = true;
     const container = $("#statCards");
     const costCard = container.querySelector(".accent-cost");
+    costCard.title = NOTE_TOTAL_COST; // 总花费口径注记（tooltip）
     for (const plat of PLATFORMS) {
         const card = document.createElement("div");
         card.className = `stat-card accent-${plat.class}`;
@@ -496,14 +643,54 @@ function ensureStatCards() {
         card.append(label, value);
         container.insertBefore(card, costCard);
     }
+
+    // 口径注记（文案源：顶部常量）：总花费卡片 tooltip 已在上方插入锚点处设置，
+    // 这里补总计日租卡片 tooltip+副文本与表头 tooltip
+    const rentCard = $("#statDailyRentCard");
+    if (rentCard) {
+        rentCard.title = NOTE_TOTAL_DAILY;
+        const note = $("#statDailyRentNote");
+        if (note) note.textContent = NOTE_TOTAL_DAILY;
+    }
+    const rentTh = $("#thDailyRent");
+    if (rentTh) rentTh.title = NOTE_DAILY_RENT;
+    const purchaseTh = $("#thPurchase");
+    if (purchaseTh) purchaseTh.title = NOTE_TOTAL_COST;
 }
 
 function renderStats() {
     ensureStatCards();
-    // 总记录 + 各分类计数 + 总花费
+    // 总记录 + 各平台计数 + 总花费 + 总计日租（跟随当前筛选集）。
+    // 单次遍历同时统计：分类计数、来源/账号分布、总花费与首购日
     const counts = {};
-    for (const c of cartridges) counts[c.category] = (counts[c.category] || 0) + 1;
-    const totalCost = cartridges.reduce((sum, c) => sum + (parseFloat(c.price) || 0), 0);
+    const sourceCounts = {};
+    const accountCounts = {};
+    // 总花费 = Σ purchase_price（仅非 NULL；0 是真实零元照计）
+    // 总计日租 = 总花费 ÷ max(1, 首购至今天数)——整体日均持有成本，非单件均值
+    let totalCost = 0;
+    let earliest = null;
+    for (const c of cartridges) {
+        counts[c.category] = (counts[c.category] || 0) + 1;
+        if (c.source) sourceCounts[c.source] = (sourceCounts[c.source] || 0) + 1;
+        if (c.account) accountCounts[c.account] = (accountCounts[c.account] || 0) + 1;
+        if (c.purchase_price == null) continue; // 未填不计；0 照计（贡献 0，其购入日计入首购日）
+        totalCost += c.purchase_price;
+        const d = purchaseDate(c);
+        if (d && (earliest === null || d < earliest)) earliest = d;
+    }
+    const dailyEl = $("#statDailyRent");
+    if (dailyEl) {
+        if (earliest === null) {
+            dailyEl.textContent = "—"; // 筛选集内没有「有购入金额」的记录
+        } else {
+            const now = new Date();
+            const days = daysBetween(
+                earliest,
+                new Date(now.getFullYear(), now.getMonth(), now.getDate())
+            );
+            dailyEl.textContent = `¥${formatMoney(totalCost / days)}/天`;
+        }
+    }
 
     $("#statTotal").textContent = cartridges.length;
     $("#statCost").textContent = "¥" + formatMoney(totalCost);
@@ -515,11 +702,7 @@ function renderStats() {
         }
     }
 
-    // 来源分布（仅显示有记录的来源）——与分类计数共用一次遍历
-    const sourceCounts = {};
-    for (const c of cartridges) {
-        if (c.source) sourceCounts[c.source] = (sourceCounts[c.source] || 0) + 1;
-    }
+    // 来源分布（仅显示有记录的来源；计数已在上方单次遍历中算好）
     const entries = Object.entries(sourceCounts).sort((a, b) => b[1] - a[1]);
     statsBar.innerHTML = entries.length
         ? "来源分布：" +
@@ -527,6 +710,18 @@ function renderStats() {
               .map(
                   ([name, n]) =>
                       `<span class="source-tag ${sourceClass(name)}">${esc(name)} × ${n}</span>`
+              )
+              .join(" ")
+        : "";
+
+    // 账号分布（同来源分布样式；仅显示出现过的账号）
+    const aEntries = Object.entries(accountCounts).sort((a, b) => b[1] - a[1]);
+    accountBar.innerHTML = aEntries.length
+        ? "账号分布：" +
+          aEntries
+              .map(
+                  ([name, n]) =>
+                      `<span class="account-tag">${esc(name)} × ${n}</span>`
               )
               .join(" ")
         : "";
@@ -542,16 +737,60 @@ function esc(str) {
 }
 
 /** 内联 onerror 里的单引号 JS 字符串专用（coverImgError(this,'…')）：
- * 浏览器先把属性值做 HTML 实体解码再编译 JS，esc 的 &#39; 会解码回 '，
- * 仍能截断 JS 字符串——必须在 HTML 层之上再做 JS 层转义，让解码后是 \'。 */
+ * 浏览器先把属性值做 HTML 实体解码再编译 JS，所以先做 JS 层转义
+ * （反斜杠双写、单引号前置反斜杠），再过 esc 的 HTML 层——&#39; 解码回 '
+ * 时反斜杠已在位，恰好构成 \'；裸反斜杠解码后是 \\，不会提前转义收尾引号。 */
 function escJsStr(str) {
-    return esc(str).replace(/\\/g, "&#92;").replace(/&#39;/g, "\\&#39;");
+    return esc(String(str).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+}
+
+// ── 日租（读时计算，不入库不进 REST；双端共用这一份实现，设计 §1.2）────────
+/** 有效购入日期（本地零点）：purchased_at 优先（用户申报的本地 YYYY-MM-DD），
+ *  否则回退 created_at——SQLite UTC 时间戳按 formatDate 同一规则转本地后取日期。 */
+function purchaseDate(record) {
+    const declared = String(record.purchased_at || "").trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(declared);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+    const ca = record.created_at;
+    if (!ca) return null;
+    const dt = new Date(String(ca) + (String(ca).includes("Z") ? "" : "Z"));
+    if (isNaN(dt.getTime())) return null;
+    return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+}
+
+/** 本地零点日期间的天数（自然日差）；当天/未来日期钳制为 1，不产生负数。
+ *  单件日租与总计日租共用这一份天数口径。 */
+function daysBetween(start, now) {
+    return Math.max(1, Math.round((now - start) / 86400000));
+}
+
+/** 持有天数 = 今天 − 有效购入日期（自然日差）；日期不可得返回 null。
+ *  now 参数仅供测试注入，生产调用不传。 */
+function heldDays(record, now = new Date()) {
+    const start = purchaseDate(record);
+    if (!start) return null;
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return daysBetween(start, today);
+}
+
+/** 单件日租 = 购入金额 ÷ max(1, 持有天数)；无购入金额（NULL）返回 null 不显示。
+ *  250 元的游戏买了 10 天 → 250 ÷ 10 = 25 元/天。 */
+function dailyRent(record, now = new Date()) {
+    if (record.purchase_price == null) return null;
+    const days = heldDays(record, now);
+    return days == null ? null : record.purchase_price / days;
 }
 
 function formatPrice(p) {
     const n = parseFloat(p);
-    if (isNaN(n)) return "0.00";
+    // v7 起 NULL=未填显示「—」（0 哨兵时代的 "0.00" 会把未填伪装成免费）
+    if (isNaN(n)) return "—";
     return n.toFixed(2);
+}
+
+/** 纯文本金额：未填 → 「—」，有值 → 「¥x.xx」（调用处不再手工拼 ¥）。 */
+function moneyText(v) {
+    return v == null ? "—" : `¥${formatPrice(v)}`;
 }
 
 function formatMoney(n) {
@@ -578,6 +817,8 @@ function openAddModal() {
     editIdInput.value = "";
     formSourceCustom.value = "";
     formAlias.value = "";
+    formItemType.value = DEFAULT_ITEM_TYPE_FALLBACK;
+    syncGameLinkVisibility();
     submitBtn.textContent = "保存";
     clearGame();
     syncSourceCustomVisibility();
@@ -593,15 +834,21 @@ function openEditModal(id) {
     modalTitle.textContent = "编辑";
     editIdInput.value = record.id;
     formCategory.value = record.category;
+    formItemType.value = ITEM_TYPE_MAP[record.item_type] ? record.item_type : DEFAULT_ITEM_TYPE_FALLBACK;
     formName.value = record.name;
     formAlias.value = record.alias || "";
-    formPrice.value = record.price;
+    // NULL=未填显示空输入框（提交时回落为 null），0=免费照常显示 0
+    formPurchasePrice.value = record.purchase_price == null ? "" : String(record.purchase_price);
+    formLowestPrice.value = record.lowest_price == null ? "" : String(record.lowest_price);
+    formPurchasedAt.value = record.purchased_at || "";
+    formAccount.value = record.account || "";
     formSourceCustom.value = "";
     setFormSource(record.source || "");
     formNotes.value = record.notes || "";
     selectedGame = record.cover ? GAMES_INDEX[record.cover] || { i: record.cover, t: record.name, d: record.intro || "" } : null;
     introDraft = record.intro || "";
     renderGameChip();
+    syncGameLinkVisibility();
     submitBtn.textContent = "更新";
     suggestData = [];
     hideSuggest();
@@ -614,6 +861,15 @@ function closeModal() {
     hideSuggest();
 }
 
+/** 表单金额输入 → null（未填）/ 数字；非法输入返回 false 交由调用方提示。
+ *  空串=未填（提交 null 清空语义），0=真实零元照常提交。 */
+function parseMoneyInput(raw) {
+    if (raw === "") return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return false;
+    return n;
+}
+
 async function submitForm(e) {
     e.preventDefault();
     if (submitBtn.disabled) return; // 防止连击造成重复记录
@@ -622,9 +878,11 @@ async function submitForm(e) {
     const category = formCategory.value;
     const name = formName.value.trim();
     const alias = formAlias.value.trim();
-    const price = formPrice.value;
+    const purchaseRaw = formPurchasePrice.value.trim();
+    const lowestRaw = formLowestPrice.value.trim();
     const source = readFormSource();
     const notes = formNotes.value.trim();
+    const account = formAccount.value.trim();
 
     if (!category || !name) {
         showToast("请填写分类和名称", "error");
@@ -634,12 +892,31 @@ async function submitForm(e) {
         showToast("请填写自定义来源名称", "error");
         return;
     }
+    // 与后端 records.parse_payload 同口径的客户端预检（错误文案逐字一致）
+    const purchasePrice = parseMoneyInput(purchaseRaw);
+    if (purchasePrice === false) {
+        showToast("购入金额格式不正确", "error");
+        return;
+    }
+    const lowestPrice = parseMoneyInput(lowestRaw);
+    if (lowestPrice === false) {
+        showToast("史低格式不正确", "error");
+        return;
+    }
+    if (account.length > 50) {
+        showToast("账号不能超过 50 个字符", "error");
+        return;
+    }
 
     const body = {
         category,
         name,
         alias,
-        price: price === "" ? 0 : parseFloat(price),
+        purchase_price: purchasePrice, // null=未填（不计花费），数字=金额（0=免费）
+        lowest_price: lowestPrice,
+        purchased_at: formPurchasedAt.value, // <input type=date> 直出 YYYY-MM-DD 或空串
+        item_type: formItemType.value || DEFAULT_ITEM_TYPE_FALLBACK,
+        account,
         notes,
         source,
         cover: selectedGame ? selectedGame.i : "",
@@ -714,7 +991,9 @@ function renderSuggest(gameMatches = []) {
         return;
     }
 
-    const inputPrice = formPrice.value.trim() !== "" ? parseFloat(formPrice.value) : null;
+    const purchaseRaw = formPurchasePrice.value.trim();
+    const inputPrice = purchaseRaw !== "" ? parseFloat(purchaseRaw) : null;
+    const hasInput = inputPrice !== null && !isNaN(inputPrice);
 
     let html = "";
 
@@ -722,9 +1001,11 @@ function renderSuggest(gameMatches = []) {
         html += '<div class="suggest-section">已有记录</div>';
         html += suggestData
             .map((item) => {
-                const existingPrice = item.price || 0;
+                // v7：purchase_price null=未填、0=真实零元——不做 falsy 合并，
+                // 否则「未填」会伪装成「免费」参与比价（设计 §13）
+                const existingPrice = item.purchase_price;
                 let compareHtml = "";
-                if (inputPrice !== null && !isNaN(inputPrice)) {
+                if (hasInput && existingPrice != null) {
                     const diff = inputPrice - existingPrice;
                     if (diff > 0.01) {
                         compareHtml = `<span class="suggest-compare price-up">涨 ¥${diff.toFixed(2)}</span>`;
@@ -734,23 +1015,33 @@ function renderSuggest(gameMatches = []) {
                         compareHtml = `<span class="suggest-compare price-same">价格持平</span>`;
                     }
                 }
-                // 历史最低价：输入价不高于历史最低时提示划算
+                // 历史最低价（系统口径）：输入价不高于历史最低时提示划算
                 const minPrice = item.min_price;
                 let minHtml = "";
-                if (minPrice != null && inputPrice !== null && !isNaN(inputPrice)) {
+                if (minPrice != null && hasInput) {
                     if (inputPrice <= minPrice + 0.01) {
                         minHtml = `<span class="suggest-compare price-down">低于历史最低 ¥${formatPrice(minPrice)}</span>`;
-                    } else if (minPrice < existingPrice - 0.01) {
+                    } else if (existingPrice != null && minPrice < existingPrice - 0.01) {
                         minHtml = `<span class="suggest-compare price-same">历史最低 ¥${formatPrice(minPrice)}</span>`;
                     }
+                }
+                // 申报史低（申报口径）低于系统最低时的互补参考行（设计 §1.4）
+                let declaredHtml = "";
+                if (
+                    item.lowest_price != null &&
+                    minPrice != null &&
+                    item.lowest_price < minPrice - 0.01
+                ) {
+                    declaredHtml = `<span class="suggest-compare price-same">申报史低 ¥${formatPrice(item.lowest_price)}</span>`;
                 }
                 return `
                 <div class="suggest-item" data-id="${item.id}">
                     <span class="suggest-name">${esc(item.name)}</span>
                     <span class="category-tag ${item.category.toLowerCase()}">${esc(item.category)}</span>
-                    <span class="suggest-existing">已有 ¥${formatPrice(item.price)}</span>
+                    <span class="suggest-existing">已有 ${moneyText(existingPrice)}</span>
                     ${compareHtml}
                     ${minHtml}
+                    ${declaredHtml}
                     <span class="suggest-hint">→ 更新此记录</span>
                 </div>`;
             })
@@ -798,18 +1089,24 @@ function fillFromSuggest(id) {
 
     editIdInput.value = record.id;
     formCategory.value = record.category;
+    formItemType.value = ITEM_TYPE_MAP[record.item_type] ? record.item_type : DEFAULT_ITEM_TYPE_FALLBACK;
     formName.value = record.name;
     formAlias.value = record.alias || "";
-    // Keep user's price if entered, otherwise use existing
-    if (formPrice.value.trim() === "" || parseFloat(formPrice.value) === 0) {
-        formPrice.value = record.price;
+    // 保留用户已填的购入金额（空或 0 时用已有值；NULL 记录回落为未填）
+    const purchaseRaw = formPurchasePrice.value.trim();
+    if (purchaseRaw === "" || parseFloat(purchaseRaw) === 0) {
+        formPurchasePrice.value = record.purchase_price == null ? "" : String(record.purchase_price);
     }
+    formLowestPrice.value = record.lowest_price == null ? "" : String(record.lowest_price);
+    formPurchasedAt.value = record.purchased_at || "";
+    formAccount.value = record.account || "";
     formSourceCustom.value = "";
     setFormSource(record.source || "");
     formNotes.value = record.notes || "";
     selectedGame = record.cover ? GAMES_INDEX[record.cover] || { i: record.cover, t: record.name, d: record.intro || "" } : null;
     introDraft = record.intro || "";
     renderGameChip();
+    syncGameLinkVisibility();
     modalTitle.textContent = "更新";
     submitBtn.textContent = "更新";
     hideSuggest();
@@ -850,13 +1147,18 @@ async function loadPriceHistory(record) {
             .join(" ");
     }
 
+    // 申报史低（用户申报口径）与走势（系统口径）互补并列呈现，不合并（设计 §1.4）
+    const declaredLowest =
+        record.lowest_price != null
+            ? ` · 申报史低 ¥${formatPrice(record.lowest_price)}`
+            : "";
     box.innerHTML = `
-        <div class="detail-chart-title">价格走势<span class="detail-chart-meta">最低 ¥${formatPrice(min)} · 最高 ¥${formatPrice(max)} · 共 ${points.length} 次</span></div>
+        <div class="detail-chart-title">购入价走势<span class="detail-chart-meta">系统口径 · 最低 ¥${formatPrice(min)} · 最高 ¥${formatPrice(max)} · 共 ${points.length} 次${declaredLowest}</span></div>
         <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
             ${
                 poly
                     ? `<polyline points="${poly}" fill="none" style="stroke: var(--primary)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-                       <circle cx="${poly.split(" ").at(-1).split(",")[0]}" cy="${poly.split(" ").at(-1).split(",")[1]}" r="3" style="fill: var(--primary)"/>`
+                       <circle cx="${poly.split(" ").slice(-1)[0].split(",")[0]}" cy="${poly.split(" ").slice(-1)[0].split(",")[1]}" r="3" style="fill: var(--primary)"/>`
                     : `<circle cx="${W / 2}" cy="${H / 2}" r="3.5" style="fill: var(--primary)"/>`
             }
         </svg>`;
@@ -880,6 +1182,7 @@ function openDetailModal(id) {
 
     const tags = [
         `<span class="category-tag ${record.category.toLowerCase()}">${esc(record.category)}</span>`,
+        typeTagHtml(record.item_type),
         record.source
             ? `<span class="source-tag ${sourceClass(record.source)}">${esc(record.source)}</span>`
             : "",
@@ -887,16 +1190,23 @@ function openDetailModal(id) {
     $("#detailTags").innerHTML = tags.join(" ");
 
     const rows = [
-        ["价格", `¥${formatPrice(record.price)}`],
+        ["购入金额", moneyCell(record.purchase_price)],
+        ["史低（申报）", moneyCell(record.lowest_price)],
+        ["日租", rentCell(record)],
+        ["购入日期", record.purchased_at ? esc(record.purchased_at) : '<span class="muted">—</span>'],
+        ["账号", record.account ? esc(record.account) : '<span class="muted">—</span>'],
+        ["来源", record.source ? esc(record.source) : '<span class="muted">—</span>'],
         ["录入时间", formatDate(record.created_at)],
         ["更新时间", formatDate(record.updated_at)],
     ];
     if (record.alias) {
-        rows.splice(1, 0, ["别名", esc(record.alias)]);
+        rows.splice(3, 0, ["别名", esc(record.alias)]);
     }
-    $("#detailRows").innerHTML = rows
-        .map(([k, v]) => `<div class="detail-row"><span>${k}</span><span>${v}</span></div>`)
-        .join("");
+    $("#detailRows").innerHTML =
+        rows
+            .map(([k, v]) => `<div class="detail-row"><span>${k}</span><span>${v}</span></div>`)
+            .join("") +
+        `<div class="detail-footnote">日租 = ${esc(NOTE_DAILY_RENT)}</div>`;
 
     loadPriceHistory(record);
 
@@ -913,7 +1223,7 @@ function openDetailModal(id) {
     if (intro) {
         introBox.style.display = "";
         introBox.innerHTML =
-            `<div class="detail-intro-title">游戏介绍${game ? "" : ""}</div>` +
+            `<div class="detail-intro-title">游戏介绍</div>` +
             `<p>${esc(intro)}</p>` +
             (game
                 ? `<div class="detail-intro-meta">${esc(game.p || "")}${
@@ -987,6 +1297,8 @@ $("#searchBtn").addEventListener("click", loadData);
 $("#resetBtn").addEventListener("click", () => {
     searchInput.value = "";
     categoryFilter.value = "";
+    itemTypeFilter.value = "";
+    accountFilter.value = "";
     sourceFilter.value = "";
     mobileSort.value = "updated_at";
     sortField = "updated_at";
@@ -997,13 +1309,48 @@ searchInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") loadData();
 });
 categoryFilter.addEventListener("change", loadData);
+itemTypeFilter.addEventListener("change", loadData);
+accountFilter.addEventListener("change", loadData);
 sourceFilter.addEventListener("change", loadData);
 
-// 筛选面板折叠（窄屏）：默认收起，点「筛选」展开
+// 生效筛选 chips：单点移除对应条件并刷新（事件委托，chips 由 renderActiveChips 重绘）
+activeChips.addEventListener("click", (e) => {
+    const btn = e.target.closest(".chip[data-clear]");
+    if (!btn) return;
+    const key = btn.dataset.clear;
+    if (key === "search") searchInput.value = "";
+    else if (key === "category") categoryFilter.value = "";
+    else if (key === "itemType") itemTypeFilter.value = "";
+    else if (key === "account") accountFilter.value = "";
+    else if (key === "source") sourceFilter.value = "";
+    loadData();
+});
+
+// 筛选抽屉（移动端 ≤720px 由 CSS 呈现为底部 sheet；桌面侧栏常驻，
+// .open 无样式效果）：点「筛选」开合，遮罩/ESC/系统返回键均可关闭
+function closeFilterSheet() {
+    filterPanel.classList.remove("open");
+    document.body.classList.remove("sheet-open");
+    filterToggle.setAttribute("aria-expanded", "false");
+}
+
 filterToggle.addEventListener("click", () => {
     const open = filterPanel.classList.toggle("open");
-    filterToggle.classList.toggle("active", open);
+    document.body.classList.toggle("sheet-open", open);
     filterToggle.setAttribute("aria-expanded", String(open));
+});
+
+filterClose.addEventListener("click", closeFilterSheet);
+
+// 点抽屉外部（遮罩/主区）关闭；filterToggle 自身的点击在目标阶段已处理完，需排除
+document.addEventListener("click", (e) => {
+    if (
+        filterPanel.classList.contains("open") &&
+        !filterPanel.contains(e.target) &&
+        !filterToggle.contains(e.target)
+    ) {
+        closeFilterSheet();
+    }
 });
 
 // 移动端排序（卡片列表无表头）：字段切换，名称升序其余降序
@@ -1088,6 +1435,7 @@ modalOverlay.addEventListener("click", (e) => {
 });
 cartridgeForm.addEventListener("submit", submitForm);
 formSource.addEventListener("change", syncSourceCustomVisibility);
+formItemType.addEventListener("change", syncGameLinkVisibility);
 $("#gameChipRemove").addEventListener("click", clearGame);
 
 // Detail events
@@ -1107,7 +1455,7 @@ formName.addEventListener("input", () => {
     clearTimeout(suggestTimer);
     suggestTimer = setTimeout(onNameInput, 300);
 });
-formPrice.addEventListener("input", () => {
+formPurchasePrice.addEventListener("input", () => {
     if (suggestData.length) renderSuggest();
 });
 document.addEventListener("click", (e) => {
@@ -1135,6 +1483,8 @@ document.addEventListener("keydown", (e) => {
             closeDetailModal();
         } else if (modalOverlay.classList.contains("active")) {
             closeModal();
+        } else if (filterPanel.classList.contains("open")) {
+            closeFilterSheet(); // 最底层：筛选抽屉
         }
     }
     if (e.ctrlKey && e.key === "k") {
@@ -1152,6 +1502,8 @@ window.__onBackPressed = function () {
         closeDetailModal();
     } else if (modalOverlay.classList.contains("active")) {
         closeModal();
+    } else if (filterPanel.classList.contains("open")) {
+        closeFilterSheet(); // 最底层：筛选抽屉
     } else {
         return false;
     }
@@ -1182,6 +1534,8 @@ syncThemeButton();
 
 // ── Init ───────────────────────────────────────────────────────────────────
 buildCategoryOptions();
+buildItemTypeOptions();
 buildSourceOptions();
 syncSourceCustomVisibility();
+syncGameLinkVisibility();
 loadData();
