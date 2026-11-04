@@ -59,6 +59,22 @@ def _add_alias_column(conn) -> None:
         conn.execute("ALTER TABLE cartridges ADD COLUMN alias TEXT NOT NULL DEFAULT ''")
 
 
+def _recreate_cartridge_indexes(conn) -> None:
+    """整表重建（v6/v7 的 DROP+RENAME 模式）后恢复索引并复核外键。
+
+    DROP TABLE 连带删除了旧索引，四个查询索引全部重建（IF NOT EXISTS 幂等）；
+    v6/v7 两处共用，改索引清单只动这里。
+    """
+    for sql in (
+        "CREATE INDEX IF NOT EXISTS idx_cartridges_name ON cartridges(name)",
+        "CREATE INDEX IF NOT EXISTS idx_cartridges_category ON cartridges(category)",
+        "CREATE INDEX IF NOT EXISTS idx_cartridges_updated_at ON cartridges(updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_cartridges_source ON cartridges(source)",
+        "PRAGMA foreign_key_check",
+    ):
+        conn.execute(sql)
+
+
 def _relax_category_constraint(conn) -> None:
     """v5 → v6：重建 cartridges 去掉 CHECK (category IN ('NS','NS2'))。
 
@@ -99,19 +115,63 @@ def _relax_category_constraint(conn) -> None:
         """
     )
     conn.execute("PRAGMA foreign_keys = ON")
-    # DROP TABLE 连带删除了旧索引，全部重建
-    for sql in (
-        "CREATE INDEX IF NOT EXISTS idx_cartridges_name ON cartridges(name)",
-        "CREATE INDEX IF NOT EXISTS idx_cartridges_category ON cartridges(category)",
-        "CREATE INDEX IF NOT EXISTS idx_cartridges_updated_at ON cartridges(updated_at)",
-        "CREATE INDEX IF NOT EXISTS idx_cartridges_source ON cartridges(source)",
-        "PRAGMA foreign_key_check",
-    ):
-        conn.execute(sql)
+    _recreate_cartridge_indexes(conn)
+
+
+def _split_price_into_purchase_and_lowest(conn) -> None:
+    """v6 → v7：price 拆为 purchase_price/lowest_price，新增 purchased_at/item_type/account。
+
+    需要值变换（0 哨兵→NULL）而 ALTER TABLE 做不到，沿用 v6 的建新表搬运模式：
+    先 PRAGMA foreign_keys=OFF 再 DROP 父表，防级联清空 price_history；
+    先 DROP IF EXISTS cartridges_v7 清半成品，保证可重入（对齐 v6 注释）。
+    回填规则：price>0 → purchase_price（v6 语义里 price 就是购入花费）；
+    price=0 → NULL（旧「未填」哨兵，按未填迁移才保住「只统计有购入金额」口径）；
+    lowest_price 置空待补录、purchased_at 留空（读时回退 created_at）、
+    item_type='game'、account=''（均为 v7 新维度，不猜测）。
+    price_history 零迁移：历史行记录的本来就是「当时的购入金额」，语义原样承接。
+    """
+    conn.execute("PRAGMA foreign_keys = OFF")
+    # 防半成品：清掉上次中断迁移可能残留的 cartridges_v7 再重建
+    conn.execute("DROP TABLE IF EXISTS cartridges_v7")
+    conn.executescript(
+        """
+        CREATE TABLE cartridges_v7 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            purchase_price REAL,
+            lowest_price REAL,
+            purchased_at TEXT NOT NULL DEFAULT '',
+            item_type TEXT NOT NULL DEFAULT 'game',
+            account TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            source TEXT NOT NULL DEFAULT '',
+            cover TEXT NOT NULL DEFAULT '',
+            intro TEXT NOT NULL DEFAULT '',
+            alias TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO cartridges_v7 (id, category, name, purchase_price, lowest_price,
+                                   purchased_at, item_type, account, notes,
+                                   created_at, updated_at, source, cover, intro, alias)
+            SELECT id, category, name,
+                   CASE WHEN price > 0 THEN price ELSE NULL END,
+                   NULL, '', 'game', '',
+                   notes, created_at, updated_at, source, cover, intro, alias
+            FROM cartridges;
+        DROP TABLE cartridges;
+        ALTER TABLE cartridges_v7 RENAME TO cartridges;
+        """
+    )
+    conn.execute("PRAGMA foreign_keys = ON")
+    # 不为 account/item_type 建索引——个人账本量级（精确匹配全表扫描）足够，
+    # 拒绝过度设计
+    _recreate_cartridge_indexes(conn)
 
 
 # 当前 schema 版本
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS cartridges (
@@ -148,6 +208,9 @@ MIGRATIONS: dict[int, list] = {
     ],
     6: [
         _relax_category_constraint,
+    ],
+    7: [
+        _split_price_into_purchase_and_lowest,
     ],
 }
 
@@ -211,9 +274,13 @@ def _escape_like(term: str) -> str:
 
 
 def get_all(
-    search: str | None = None, category: str | None = None, source: str | None = None
+    search: str | None = None,
+    category: str | None = None,
+    source: str | None = None,
+    item_type: str | None = None,
+    account: str | None = None,
 ) -> list[dict]:
-    """获取全部卡带，支持名称模糊搜索与分类/来源筛选，按更新时间倒序。"""
+    """获取全部卡带，支持名称模糊搜索与分类/来源/类型/账号筛选，按更新时间倒序。"""
     query = "SELECT * FROM cartridges WHERE 1=1"
     params: list = []
     if search:
@@ -226,6 +293,12 @@ def get_all(
     if source:
         query += " AND source = ?"
         params.append(source)
+    if item_type:
+        query += " AND item_type = ?"
+        params.append(item_type)
+    if account:
+        query += " AND account = ?"
+        params.append(account)
     query += " ORDER BY updated_at DESC, id DESC"
 
     with connect() as conn:
@@ -265,44 +338,59 @@ def search_suggest(name: str) -> list[dict]:
 
 # ── 写入 ────────────────────────────────────────────────────────────────────
 
-def _record_price(conn, cartridge_id: int, price: float, changed_at: str | None = None) -> None:
-    """写入一条价格历史（仅记录非零价格；零价视为「未填」，不进历史）。
+def _record_price(conn, cartridge_id: int, price: float | None, changed_at: str | None = None) -> None:
+    """写入一条价格历史（跟踪购入金额的变化轨迹）。
 
-    changed_at 用于 CSV 导入保真（沿用记录的原始时间），默认当前时间。
+    v7 起条件为「非 NULL 即写」：0 是真实零元（免费/兑换）照写入库，
+    NULL=未填不产生轨迹。changed_at 用于 CSV 导入保真（沿用记录的原始
+    时间），默认当前时间。
     """
-    if price > 0:
-        if changed_at:
-            conn.execute(
-                "INSERT INTO price_history (cartridge_id, price, changed_at) VALUES (?, ?, ?)",
-                (cartridge_id, price, changed_at),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO price_history (cartridge_id, price) VALUES (?, ?)",
-                (cartridge_id, price),
-            )
+    if price is None:
+        return
+    if changed_at:
+        conn.execute(
+            "INSERT INTO price_history (cartridge_id, price, changed_at) VALUES (?, ?, ?)",
+            (cartridge_id, price, changed_at),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO price_history (cartridge_id, price) VALUES (?, ?)",
+            (cartridge_id, price),
+        )
 
 
 def add(
     category: str,
     name: str,
-    price: float,
+    purchase_price: float | None,
     notes: str = "",
     source: str = "",
     cover: str = "",
     intro: str = "",
     alias: str = "",
     *,
+    lowest_price: float | None = None,
+    purchased_at: str = "",
+    item_type: str = "game",
+    account: str = "",
     created_at: str | None = None,
     updated_at: str | None = None,
 ) -> dict:
-    """新增一条卡带记录，返回完整的新记录。
+    """新增一条记录，返回完整的新记录。
 
+    purchase_price：购入金额，None=未填、0=真实零元；非 NULL 时播种一条
+    价格历史作为起点（史低 lowest_price 是申报口径，不入历史）。
     created_at/updated_at：可选的显式时间戳（CSV 导入保真，需已通过
     records.parse_payload 的格式校验），缺省由数据库取当前时间。
     """
-    columns = ["category", "name", "price", "notes", "source", "cover", "intro", "alias"]
-    values: list = [category, name, price, notes, source, cover, intro, alias]
+    columns = [
+        "category", "name", "purchase_price", "lowest_price", "purchased_at",
+        "item_type", "account", "notes", "source", "cover", "intro", "alias",
+    ]
+    values: list = [
+        category, name, purchase_price, lowest_price, purchased_at,
+        item_type, account, notes, source, cover, intro, alias,
+    ]
     for key, value in (("created_at", created_at), ("updated_at", updated_at)):
         if value:
             columns.append(key)
@@ -313,7 +401,7 @@ def add(
             f" VALUES ({', '.join('?' * len(columns))})",
             values,
         )
-        _record_price(conn, cursor.lastrowid, price, changed_at=updated_at or created_at)
+        _record_price(conn, cursor.lastrowid, purchase_price, changed_at=updated_at or created_at)
         row = conn.execute(
             "SELECT * FROM cartridges WHERE id = ?", (cursor.lastrowid,)
         ).fetchone()
@@ -324,34 +412,47 @@ def update(
     cartridge_id: int,
     category: str,
     name: str,
-    price: float,
+    purchase_price: float | None,
     notes: str = "",
     source: str = "",
     cover: str = "",
     intro: str = "",
     alias: str = "",
+    *,
+    lowest_price: float | None = None,
+    purchased_at: str = "",
+    item_type: str = "game",
+    account: str = "",
 ) -> dict | None:
     """更新指定记录并返回更新后的数据；记录不存在时返回 None。
 
-    价格发生变化时自动追加一条历史（清空为 0 不记历史）。
+    购入金额变化时自动追加历史：NULL→数值、数值→数值（差值超阈值）都记；
+    数值→NULL 不记——历史是既有事实，不因清空而抹除，走势图最后一点即
+    最后一次填过的价。
     """
     with connect() as conn:
         old = conn.execute(
-            "SELECT price FROM cartridges WHERE id = ?", (cartridge_id,)
+            "SELECT purchase_price FROM cartridges WHERE id = ?", (cartridge_id,)
         ).fetchone()
         if old is None:
             return None
         cursor = conn.execute(
             """UPDATE cartridges
-               SET category = ?, name = ?, price = ?, notes = ?, source = ?,
-                   cover = ?, intro = ?, alias = ?, updated_at = CURRENT_TIMESTAMP
+               SET category = ?, name = ?, purchase_price = ?, lowest_price = ?,
+                   purchased_at = ?, item_type = ?, account = ?,
+                   notes = ?, source = ?, cover = ?, intro = ?, alias = ?,
+                   updated_at = CURRENT_TIMESTAMP
                WHERE id = ?""",
-            (category, name, price, notes, source, cover, intro, alias, cartridge_id),
+            (category, name, purchase_price, lowest_price, purchased_at,
+             item_type, account, notes, source, cover, intro, alias, cartridge_id),
         )
         if cursor.rowcount == 0:
             return None
-        if abs(price - old["price"]) > 1e-9:
-            _record_price(conn, cartridge_id, price)
+        old_price = old["purchase_price"]
+        if purchase_price is not None and (
+            old_price is None or abs(purchase_price - old_price) > 1e-9
+        ):
+            _record_price(conn, cartridge_id, purchase_price)
         row = conn.execute(
             "SELECT * FROM cartridges WHERE id = ?", (cartridge_id,)
         ).fetchone()

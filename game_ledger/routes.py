@@ -29,6 +29,7 @@ def index():
         source_presets=records.SOURCE_PRESETS,
         categories=records.CATEGORIES,
         platforms=records.PLATFORMS,
+        item_types=records.ITEM_TYPES,
     )
 
 
@@ -61,12 +62,18 @@ def games_catalog():
 
 @bp.get("/api/cartridges")
 def list_cartridges():
-    """获取全部卡带，支持 ?search= 与 ?category=、?source= 过滤。"""
+    """获取全部卡带，支持 ?search= 与 ?category=、?source=、?item_type=、?account= 过滤。"""
     search = request.args.get("search", "").strip()
     category = request.args.get("category", "").strip()
     source = request.args.get("source", "").strip()
+    item_type = request.args.get("item_type", "").strip()
+    account = request.args.get("account", "").strip()
     records_list = database.get_all(
-        search=search or None, category=category or None, source=source or None
+        search=search or None,
+        category=category or None,
+        source=source or None,
+        item_type=item_type or None,
+        account=account or None,
     )
     return jsonify({"success": True, "data": records_list})
 
@@ -160,7 +167,7 @@ def export_csv():
 
 @bp.post("/api/import/csv")
 def import_csv():
-    """从 CSV 批量导入记录；分类+名称重复的行跳过，坏行汇报不中断。"""
+    """从 CSV 批量导入记录；分类+类型+名称重复的行跳过，坏行汇报不中断。"""
     file = request.files.get("file")
     if file is None or not file.filename:
         return jsonify({"success": False, "message": "请选择要导入的 CSV 文件"}), 400
@@ -173,7 +180,7 @@ def import_csv():
     if header_error:
         return jsonify({"success": False, "message": header_error}), 400
 
-    existing = {(r["category"], r["name"]) for r in database.get_all()}
+    existing = {(r["category"], r["item_type"], r["name"]) for r in database.get_all()}
     imported = skipped = failed = 0
     errors: list[str] = []
     for entry in entries:
@@ -183,7 +190,7 @@ def import_csv():
                 errors.append(f"第{entry['line_no']}行：{entry['error']}")
             continue
         fields = entry["fields"]
-        key = (fields["category"], fields["name"])
+        key = (fields["category"], fields["item_type"], fields["name"])
         if key in existing:
             skipped += 1
             continue

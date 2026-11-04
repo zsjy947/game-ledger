@@ -140,9 +140,15 @@ def main() -> int:
         if confident and args.apply:
             intro = record["intro"] or top_game.get("d", "")
             database.update(
-                record["id"], record["category"], record["name"], record["price"],
+                record["id"], record["category"], record["name"],
+                record["purchase_price"],
                 record["notes"], record["source"], top_game["i"], intro,
                 record.get("alias", ""),
+                # v7 新列原样透传：update 是全列覆盖，漏传会把史低/类型/账号清成默认值
+                lowest_price=record["lowest_price"],
+                purchased_at=record["purchased_at"],
+                item_type=record["item_type"],
+                account=record["account"],
             )
             linked += 1
             print(f"✓ 已关联  {record['name']}（{record['category']}） → {display} [{top_game['i']}] {top_score:.0f}分")
