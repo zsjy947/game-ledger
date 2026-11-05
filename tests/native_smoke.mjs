@@ -36,6 +36,7 @@ if (!WWW) {
 const html = readFileSync(join(WWW, "index.html"), "utf-8");
 const gamesJs = readFileSync(join(WWW, "games.js"), "utf-8");
 const appJs = readFileSync(join(WWW, "app.js"), "utf-8");
+const styleCss = readFileSync(join(WWW, "style.css"), "utf-8");
 
 // ── 模拟 SQLite 后端（与 StorageBridge 语义一致的最小实现）─────────────────
 const db = {
@@ -243,28 +244,27 @@ await sleep(300); // 等 loadData 渲染
 
 check("NATIVE_MODE 生效（卡片渲染）", $("#cardList").textContent.includes("塞尔达传说"));
 check("分类下拉动态生成（含 PS5）", [...$("#formCategory").options].some((o) => o.value === "PS5"));
-check("统计卡按大平台生成（任天堂/PlayStation）", $("#statPlat-nintendo") !== null && $("#statPlat-playstation") !== null);
+check("平台汇总卡已移除（v1.3：汇总维度移到统计页构成分析）", $("#statPlat-nintendo") === null && $("#statPlat-playstation") === null);
 check("统计卡不含逐分类卡（statCat 已移除）", $("#statCat-ns") === null);
 check("界面无「卡带」字眼（按钮/占位/空态）", !window.document.body.textContent.includes("卡带"));
 check("游戏库已加载（19579 款）", Array.isArray(window.__GAMES__) && window.__GAMES__.length > 10000);
 check("游戏搜索可用（索引已构建）", typeof window.searchGames === "function" && window.searchGames("塞尔达").length > 0);
 check("统计卡：总数 = 3", $("#statTotal").textContent === "3");
 check("统计卡：总花费 544.50（NULL 不计，契约锚点）", $("#statCost").textContent.includes("544.50"));
-check("统计卡：任天堂 = 2（NS+NS2 汇总）", $("#statPlat-nintendo").textContent === "2");
-check("统计卡：PlayStation = 1", $("#statPlat-playstation").textContent === "1");
 
-// ── v1.2 双端差异化布局（§9）结构断言 ─────────────────────────────────────
+// ── 布局骨架结构断言 ────────────────────────────────────────────────────────
 check("侧栏骨架：筛选面板常驻于边栏（side-filters）", $("#filterPanel") !== null && $("#filterPanel").classList.contains("side-filters"));
-check("统计区共 5 卡（总记录+双平台+花费+日租）", $$("#statCards .stat-card").length === 5);
+check("统计区共 3 卡（总记录+花费+日租，平台卡已移除）", $$("#statCards .stat-card").length === 3);
 
-// ── v1.2 新增断言 ──────────────────────────────────────────────────────────
+// ── v1.2 口径断言（日租）+ v1.3 注记形态变更 ───────────────────────────────
 check("统计卡含总计日租且匹配 /天（口径注记）", $("#statDailyRent") !== null && /\/天/.test($("#statDailyRent").textContent));
-check("总计日租口径注记已注入（stat-note）", ($("#statDailyRentNote").textContent || "").includes("首购"));
+check("总计日租口径注记移至卡片 title（stat-note 常驻副文本已移除）", ($("#statDailyRentCard").title || "").includes("首购") && $("#statDailyRentNote") === null);
 check("dailyRent 确定性用例：250÷10=25", window.dailyRent({ purchase_price: 250, purchased_at: "2026-10-24" }, new Date("2026-11-03T00:00:00")) === 25);
 check("dailyRent：购入 NULL 返回 null", window.dailyRent({ purchase_price: null, created_at: "2026-09-28 10:00:00" }) === null);
 check("dailyRent：当天购入钳制为 1 天", window.dailyRent({ purchase_price: 250, purchased_at: "2026-11-03" }, new Date("2026-11-03T00:00:00")) === 250);
 check("formatPrice(null) 显示 —（废除 0 哨兵）", window.formatPrice(null) === "—" && window.formatPrice(0) === "0.00");
 check("表单新控件齐备（购入/史低/日期/类型/账号）", $("#formPurchasePrice") !== null && $("#formLowestPrice") !== null && $("#formPurchasedAt") !== null && $("#formAccount") !== null && $("#formItemType") !== null);
+check("购入日期为单行文本输入（inputmode=numeric，非原生 date）", $("#formPurchasedAt").tagName === "INPUT" && $("#formPurchasedAt").type === "text" && $("#formPurchasedAt").getAttribute("inputmode") === "numeric");
 check("类型下拉含「数字版」", [...$("#formItemType").options].some((o) => o.value === "digital" && o.textContent === "数字版"));
 check("类型 tag 渲染（type-digital class）", window.document.querySelector(".type-tag.type-digital") !== null);
 check("账号 datalist 选项含「港服主号」", $$("#accountList option").some((o) => o.value === "港服主号"));
@@ -276,6 +276,7 @@ const zeldaCard = $$(".card-item").find((el) => el.textContent.includes("塞尔�
 check("购入 NULL 的行无日租（整段省略）", nullCard !== undefined && !nullCard.textContent.includes("/天"));
 check("有购入金额的行显示日租（/天）", zeldaCard !== undefined && zeldaCard.textContent.includes("/天"));
 check("购入 NULL 的行花费显示「购 —」", nullCard !== undefined && nullCard.textContent.includes("购 —"));
+check("移动卡片日租无 ☕ emoji（v1.3 微文案：¥x.xx/天）", zeldaCard !== undefined && !zeldaCard.textContent.includes("☕") && zeldaCard.textContent.includes("/天"));
 
 // 详情弹窗：日租行走 rentCell（与表格同源渲染），空值呈现灰 —
 zeldaCard.querySelector(".name-link").dispatchEvent(new window.Event("click"));
@@ -337,6 +338,106 @@ check("类型筛选后只剩数字版记录", digitalCards.length === 1 && digit
 $("#itemTypeFilter").value = "";
 $("#itemTypeFilter").dispatchEvent(new window.Event("change"));
 await sleep(300);
+
+// ── 统计页（v1.3）：入口切换 / KPI / 构成分析维度 / 独立筛选 / 返回键 ──────
+// 此时库内 3 条（185.5 + 359 + NULL），总花费契约锚点 544.50
+$("#statsEntryBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("统计页入口：body.stats-view 打开", window.document.body.classList.contains("stats-view"));
+check("统计页 KPI：记录数 = 3（全量聚合）", $("#statsKpiCount") !== null && $("#statsKpiCount").textContent === "3");
+check("统计页 KPI：总花费 544.50（沿用契约锚点）", $("#statsKpiCost") !== null && $("#statsKpiCost").textContent.includes("544.50"));
+check("构成分析：默认分类维度渲染（含 NS 行）", $("#statsMixBody").textContent.includes("NS"));
+$("#statsMixSeg .seg-btn[data-dim='source']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("构成分析切「来源」维度出现「拼多多福袋」行", $("#statsMixBody").textContent.includes("拼多多福袋"));
+check("构成分析：来源空值聚合为「未标注」行（Σ=总花费）", $("#statsMixBody").textContent.includes("未标注"));
+// 口径补强：均花=Σ购入÷已填条数（544.50/2，购入 NULL 不计）；趋势走 SVG；史低对照 meta（359−319）
+check("统计页 KPI：记录均花 272.25（Σ购入÷已填条数，NULL 不计）", $$("#statsKpis .stats-kpi").some((el) => el.textContent.includes("记录均花") && el.textContent.includes("272.25")));
+check("统计页趋势：月度花费渲染为 SVG 柱状（复用价格走势 SVG 方案）", $("#statsTrendBody svg.stats-chart") !== null);
+check("统计页趋势 meta：近 12 个月合计口径", ($("#statsTrendMeta").textContent || "").startsWith("近 12 个月合计 ¥"));
+check("统计页史低对照 meta：已填 1 条 · 溢价合计 ¥40.00", ($("#statsLowMeta").textContent || "").includes("已填史低 1 条") && ($("#statsLowMeta").textContent || "").includes("溢价合计 ¥40.00"));
+// ── 图表系统（v1.3.1）：指标/形态切换、环形/树图、日租分布 ────────────────
+check("趋势默认柱状：动画柱已渲染", $$("#statsTrendBody .chart-bar").length > 0);
+$("#statsTrendFormSeg .seg-btn[data-form='line']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("趋势切「曲线」：平滑路径 + 面积 + 数据点", $("#statsTrendBody .line-path") !== null && $("#statsTrendBody .area-fill") !== null && $$("#statsTrendBody .line-dot").length > 0);
+$("#statsTrendMetricSeg .seg-btn[data-metric='count']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("趋势切「数量」：meta 改条数口径", ($("#statsTrendMeta").textContent || "").startsWith("近 12 个月共"));
+$("#statsTrendMetricSeg .seg-btn[data-metric='cost']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+$("#statsMixFormSeg .seg-btn[data-form='treemap']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+// 注：此前流程已把维度切到「来源」，这里断言树图渲染本身（矩形 + 标签），不绑定维度
+check("构成切「树图」：squarified 矩形渲染且带标签", $$("#statsMixBody .tm-rect").length > 0 && $$("#statsMixBody .tm-label").length > 0);
+$("#statsMixFormSeg .seg-btn[data-form='donut']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("构成切回「环形」：环段 + 中心合计 + 图例", $$("#statsMixBody .donut-ring").length > 0 && $("#statsMixBody .donut-total") !== null && $$("#statsMixBody .lg-row").length > 0);
+$("#statsMixMetricSeg .seg-btn[data-metric='low']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("构成切「史低」指标：环形中心为史低合计口径", ($("#statsMixBody .donut-cap") || {}).textContent === "史低合计");
+$("#statsMixMetricSeg .seg-btn[data-metric='cost']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("日租分布：直方图渲染且 meta 含均摊口径", $("#statsRentBody svg.stats-chart") !== null && ($("#statsRentMeta").textContent || "").includes("平均 ¥"));
+// 统计页筛选独立于列表页：只作用于统计页四块，不回写列表
+$("#statItemTypeFilter").value = "digital";
+$("#statItemTypeFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+check("统计页筛选类型=digital 后 KPI 总数 = 1", $("#statsKpiCount").textContent === "1");
+check("统计页筛选不影响列表页（列表仍 3 卡）", $$(".card-item").length === 3);
+$("#statItemTypeFilter").value = "";
+$("#statItemTypeFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+// §7.4 第 2 行：有记录但筛选交集为空 → ②③④统一「当前筛选无匹配记录」（不与「暂无花费数据」互窜）
+$("#statCategoryFilter").value = "NS2";
+$("#statItemTypeFilter").value = "game"; // NS2 种子记录是 digital → 交集为空
+$("#statItemTypeFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+check("统计页筛选交集为空：趋势显示「当前筛选无匹配记录」", $("#statsTrendBody").textContent.includes("当前筛选无匹配记录"));
+check("统计页筛选交集为空：构成分析/史低对照同文案且区块未隐藏", $("#statsMixBody").textContent.includes("当前筛选无匹配记录") && $("#statsLowBody").textContent.includes("当前筛选无匹配记录") && $("#statsTrend").hidden === false);
+check("统计页筛选交集为空：KPI 记录数归 0", $("#statsKpiCount").textContent === "0");
+$("#statCategoryFilter").value = "";
+$("#statItemTypeFilter").value = "";
+$("#statItemTypeFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+
+// ── 统计页两个边缘态回归锚（评审修复）：桥级 POST 探针 + 用后即删 ──────────
+// 探针 A：填申报史低但未填购入（两端校验都允许）→ 计入「已填史低」并以脚注交代
+// 探针 B：购入金额与日期都在近 12 个月窗口外 → 趋势给空态文案而非「¥0 空轴图」
+const probeLow = JSON.parse(
+  window.GameLedgerBridge.request("POST", "/api/cartridges", "", JSON.stringify({ category: "PS4", name: "史低无购入探针", lowest_price: 99 }))
+);
+const probeOld = JSON.parse(
+  window.GameLedgerBridge.request("POST", "/api/cartridges", "", JSON.stringify({ category: "PS5", name: "窗口外花费探针", purchase_price: 50, purchased_at: "2020-01-15" }))
+);
+$("#searchBtn").dispatchEvent(new window.Event("click")); // loadData → refreshStatsPool 回填
+await sleep(300);
+check(
+  "史低对照：填史低未填购入计入已填史低计数（2 条）",
+  ($("#statsLowMeta").textContent || "").includes("已填史低 2 条")
+);
+check(
+  "史低对照：脚注交代「未填购入」（不静默排除，对得上账）",
+  $("#statsLowBody").textContent.includes("未填购入")
+);
+$("#statCategoryFilter").value = "PS5"; // 只剩窗口外探针（id3 无购入金额）→ 趋势退化态
+$("#statCategoryFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+check(
+  "趋势：购入全在窗口外 → 空态文案而非 ¥0 空轴图",
+  $("#statsTrendBody").textContent.includes("近 12 个月没有花费") && $("#statsTrendBody svg.stats-chart") === null
+);
+check("趋势空态 meta 如实显示窗口合计 ¥0", ($("#statsTrendMeta").textContent || "").includes("¥0"));
+$("#statCategoryFilter").value = "";
+$("#statCategoryFilter").dispatchEvent(new window.Event("change"));
+await sleep(50);
+window.GameLedgerBridge.request("DELETE", `/api/cartridges/${probeOld.body.data.id}`, "", null);
+window.GameLedgerBridge.request("DELETE", `/api/cartridges/${probeLow.body.data.id}`, "", null);
+$("#searchBtn").dispatchEvent(new window.Event("click"));
+await sleep(300);
+check("统计页探针清理：已填史低回到 1 条（不影响后续断言）", ($("#statsLowMeta").textContent || "").includes("已填史低 1 条"));
+
+check("返回键：统计页打开时返回 true 并切回列表", window.__onBackPressed() === true && !window.document.body.classList.contains("stats-view"));
 
 // 模拟新增：填表 → 提交
 $("#fabAdd").dispatchEvent(new window.Event("click"));
@@ -432,6 +533,82 @@ $("#cartridgeForm").dispatchEvent(new window.Event("submit", { cancelable: true 
 await sleep(300);
 check("PUT 同值重提不追加历史（仍 2 点）", db.history[1].length === 2);
 
+// ── 购入日期单行输入（v1.3）：提交时规范化清洗（直赋 .value 与真实键入同路径）──
+editBtnOf("塞尔达传说").dispatchEvent(new window.Event("click"));
+await sleep(50);
+$("#formPurchasedAt").value = "2026-3-5"; // 宽松形态：归一为 2026-03-05
+$("#cartridgeForm").dispatchEvent(new window.Event("submit", { cancelable: true }));
+await sleep(300);
+const zeldaCard2 = $$(".card-item").find((el) => el.textContent.includes("塞尔达传说"));
+zeldaCard2.querySelector(".name-link").dispatchEvent(new window.Event("click"));
+await sleep(50);
+check("购入日期 2026-3-5 规范化为 2026-03-05（详情呈现）", $("#detailRows").textContent.includes("2026-03-05"));
+$("#detailCloseBtn").dispatchEvent(new window.Event("click"));
+await sleep(50);
+// 非法输入：客户端拦截不发请求（toast 文案与后端逐字一致），记录与库内值不变
+editBtnOf("塞尔达传说").dispatchEvent(new window.Event("click"));
+await sleep(50);
+$("#formPurchasedAt").value = "garbage";
+$("#cartridgeForm").dispatchEvent(new window.Event("submit", { cancelable: true }));
+await sleep(300);
+check("非法日期提交被拦截（toast 提示，总数不变）", $("#toast").textContent.includes("购入日期格式需为 YYYY-MM-DD") && $("#statTotal").textContent === "3");
+const row1AfterDate = JSON.parse(window.GameLedgerBridge.request("GET", "/api/cartridges/1", "", null)).body.data;
+check("非法日期未发请求（库内仍为上次合法值）", row1AfterDate.purchased_at === "2026-03-05");
+
+// ── 日期输入即时排版（v1.3 评审修复：粘贴短格式补零、不再出现非法月中间态）──
+// input/blur 事件路径（jsdom 手动派发；直赋 .value 的提交清洗已在上方覆盖）
+const dateInput = $("#formPurchasedAt");
+const fireInput = (v) => {
+  dateInput.value = v;
+  dateInput.dispatchEvent(new window.Event("input"));
+};
+fireInput("2026/1/5");
+check("粘贴 2026/1/5 即时归一为 2026-01-05（设计 §4.2）", dateInput.value === "2026-01-05");
+fireInput("2025.12.3");
+check("粘贴 2025.12.3 即时归一为 2025-12-03（日补零）", dateInput.value === "2025-12-03");
+fireInput("20250105");
+check("粘贴 20250105 排版为 2025-01-05（8 位数字流）", dateInput.value === "2025-01-05");
+fireInput("20263");
+check("键入 20263 排版为 2026-03（单数字月 ≥2 即补零）", dateInput.value === "2026-03");
+fireInput("20261");
+check("键入 20261 排版为 2026-1（0/1 开头等待第二位）", dateInput.value === "2026-1");
+fireInput("202615");
+check("数字流 202615 排版为 2026-01-5（月>12 回退单数字月日重切）", dateInput.value === "2026-01-5");
+fireInput("garbage");
+check("键入字母被清洗为空（仅收数字，提交按未填日期）", dateInput.value === "");
+dateInput.value = "2026-3-5";
+dateInput.dispatchEvent(new window.Event("blur"));
+check("blur 补零：2026-3-5 → 2026-03-05（合法短格式失焦修正）", dateInput.value === "2026-03-05");
+dateInput.value = "2026-15";
+dateInput.dispatchEvent(new window.Event("blur"));
+check("blur 不改写非法值（2026-15 留待提交拦截，不静默变形）", dateInput.value === "2026-15");
+dateInput.value = ""; // 还原未填，避免影响后续跨筛选集与桥级校验
+
+// ── 跨筛选集点击（findRecord 双查找）：列表筛选集外的记录经统计页可开详情/编辑 ──
+// 给塞尔达（购入 200）补申报史低 150 → 溢价 +50，进入统计页溢价 TOP5
+JSON.parse(window.GameLedgerBridge.request("PUT", "/api/cartridges/1", "", JSON.stringify({ lowest_price: 150 })));
+$("#accountFilter").value = "港服 主号";
+$("#accountFilter").dispatchEvent(new window.Event("change"));
+await sleep(300);
+check("列表页设账号筛选后只剩 1 卡", $$(".card-item").length === 1 && $$(".card-item")[0].textContent.includes("马力欧卡丁车"));
+$("#statsEntryBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+const lowRow = $("#statsLowBody .low-row");
+check("统计页溢价行列出筛选集外的塞尔达（+50）", lowRow !== null && lowRow.textContent.includes("塞尔达传说") && lowRow.textContent.includes("+¥50.00"));
+lowRow.dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("点击筛选集外记录名 → 详情打开且名称正确", $("#detailOverlay").classList.contains("active") && $("#detailName").textContent === "塞尔达传说 旷野之息");
+$("#detailEditBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("详情「编辑此记录」→ 编辑表单打开且 editId 为该记录 id（findRecord 双查找）", $("#modalOverlay").classList.contains("active") && $("#editId").value === "1");
+$("#cancelBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+window.__onBackPressed(); // 关统计页回列表
+await sleep(50);
+$("#accountFilter").value = "";
+$("#accountFilter").dispatchEvent(new window.Event("change"));
+await sleep(300);
+
 // ── 桥级保真度：非法标量载荷三端同判（桌面 records.py ↔ 真桥 ↔ 模拟桥）──────
 // 修复前模拟桥对非法标量静默产数据（空串金额→0、bool→1、非法日期落库），
 // 且 GET 列表就地注入 min_price 污染 db.rows 并回流 PUT 响应——此节钉住两端语义。
@@ -496,6 +673,74 @@ try {
   /* SyntaxError */
 }
 check("escJsStr 单引号转义（解码后字符串值还原）", quoteOk);
+// 字面换行（CSV 引号字段可含）：裸 \r/\n 在单行字符串字面量里是 SyntaxError，
+// onerror 整体失效 → 封面加载失败时 this.remove() 不执行
+const nlProbe = window.document.createElement("div");
+nlProbe.innerHTML = `<img data-x="if(!coverImgError(this,'${window.escJsStr("盒\r\n装")}'))this.remove()">`;
+let newlineOk = false;
+try {
+  newlineOk =
+    new Function(nlProbe.firstChild.getAttribute("data-x")) !== null &&
+    !nlProbe.firstChild.getAttribute("data-x").includes("\n") &&
+    !nlProbe.firstChild.getAttribute("data-x").includes("\r");
+} catch {
+  /* SyntaxError */
+}
+check("escJsStr 换行转义（含字面 \\r\\n 的 cover 不炸 onerror）", newlineOk);
+
+// ── v1.3 锚点：esc 纯函数 + 排序三角固定预留宽度 ───────────────────────────
+check("esc 转义双引号（统计页新渲染点纪律）", window.esc('实"验') === "实&quot;验");
+check(
+  "排序表头三角预留固定宽度（style.css th.sortable::after width:14px 声明）",
+  styleCss.includes("th.sortable::after") &&
+    /th\.sortable::after\s*\{[^}]*width:\s*14px/.test(styleCss)
+);
+check("sticky 表头背景为不透明 token（--thead-bg，防滚动透字）", styleCss.includes("--thead-bg: #") && /thead th\s*\{[^}]*background:\s*var\(--thead-bg\)/.test(styleCss));
+
+// ── 统计页空库态（设计 §7.4 第 1 行）：①空态引导 + ②③④隐藏 + 「去添加」动线 ──
+// 清库按当前列表逐条删（前面的探针 POST 会前移 db.seq，硬编码 id 会漏删）
+const drainList = JSON.parse(window.GameLedgerBridge.request("GET", "/api/cartridges", "", null));
+for (const row of drainList.body.data) {
+  JSON.parse(window.GameLedgerBridge.request("DELETE", `/api/cartridges/${row.id}`, "", null));
+}
+$("#searchBtn").dispatchEvent(new window.Event("click")); // loadData → refreshStatsPool 回填空池
+await sleep(300);
+$("#statsEntryBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("空库统计页：KPI 显示「暂无记录」引导", $("#statsKpis").textContent.includes("暂无记录"));
+check("空库统计页：②③④区块隐藏（设计 §7.4 第 1 行）", $("#statsTrend").hidden === true && $("#statsMix").hidden === true && $("#statsLow").hidden === true);
+const statsAddBtn = $("#statsAddBtn");
+check("空库统计页：「去添加」按钮存在", statsAddBtn !== null);
+statsAddBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check("空库「去添加」→ 新增弹窗打开（统计页动线衔接）", $("#modalOverlay").classList.contains("active"));
+$("#cancelBtn").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+
+// ── 统计页加载态：首次全量拉取失败 → 「加载失败」+ 页首 hint + ②③④隐藏 ─────
+// 独立 jsdom 实例（桥恒 500）：加载中/失败/空库是三个事实，不允许互窜——
+// 修复前此场景误报「暂无记录 + 去添加」，引导用户往空库里添加数据
+const dom2 = new JSDOM(html, {
+  url: "file:///android_asset/www/index.html", // 触发 NATIVE_MODE
+  runScripts: "outside-only",
+  pretendToBeVisual: true,
+});
+const w2 = dom2.window;
+w2.GameLedgerBridge = {
+  request: () =>
+    JSON.stringify({ status: 500, body: { success: false, message: "storage unavailable" } }),
+  saveFile: (filename) => `/Downloads/${filename}`,
+};
+w2.__APP__ = window.__APP__; // 注入同一份单一数据源桩（只读常量）
+w2.eval(appJs);
+await sleep(100); // 等 initData 的 loadData + refreshStatsPool 双双失败
+w2.document.querySelector("#statsEntryBtn").dispatchEvent(new w2.Event("click", { bubbles: true }));
+await sleep(50);
+const kpi2 = w2.document.querySelector("#statsKpis");
+check("统计页加载态：首次拉取失败显示「加载失败」", kpi2.textContent.includes("加载失败"));
+check("统计页加载态：不误报「暂无记录/去添加」", !kpi2.textContent.includes("暂无记录") && w2.document.querySelector("#statsAddBtn") === null);
+check("统计页加载态：页首「统计数据未同步」hint 可见", w2.document.querySelector("#statsSyncHint").hidden === false);
+check("统计页加载态：②③④区块隐藏", w2.document.querySelector("#statsTrend").hidden === true && w2.document.querySelector("#statsMix").hidden === true && w2.document.querySelector("#statsLow").hidden === true);
 
 const failed = results.filter(([, ok]) => !ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
