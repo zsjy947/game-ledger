@@ -2,7 +2,7 @@
 
 GameLedger：本地优先的个人游戏藏品账本（NS / NS2 卡带 + PS4 / PS5 光盘）。
 Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口）与安卓
-（WebView 壳 + JS 存储桥）共用同一套前端。当前版本 1.2.0（schema v7）。
+（WebView 壳 + JS 存储桥）共用同一套前端。当前版本 1.3.0（schema v7）。
 
 ## 常用命令
 
@@ -42,7 +42,7 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
   0=真实零元，旧 0 哨兵废除）；日租 = 购入金额 ÷ 持有天数，仅前端 `app.js`
   读时计算，不入库、不进 REST。
 - **版本**：单源 `game_ledger/__init__.py` 的 `__version__`；页脚与 APK versionName
-  自动取它，versionCode 由版本号推导（1.2.0 → 10200）。任何地方都不要硬编码版本。
+  自动取它，versionCode 由版本号推导（1.3.0 → 10300）。任何地方都不要硬编码版本。
 - **bat 脚本**：内部文案只用 ASCII（cmd 解析非 ASCII bat 易出错）、统一 CRLF；
   `if` 块内的右括号必须转义为 `^(…^)`，否则块提前闭合、后续命令变成无条件执行。
 - **数据安全**：`build.bat` 打包前把 `release\GameLedger\data` 移到一旁、构建后原样
