@@ -31,5 +31,11 @@ data/covers/
 data/prices.db-shm
 data/prices.db-wal
 
+# WebView2 用户数据目录（桌面窗口模式的浏览器存储，主题选择等落盘于此）
+data/webview-profile/
+
 # 本地计划/报告文档（不入库）
 docs/
+
+# ZCode 工作流工具产物（工作流草稿/运行残留等，不入库）
+.zcode/
