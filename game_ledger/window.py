@@ -181,6 +181,10 @@ def open_window() -> None:
     # 固定存储目录：主题选择落盘，重开不丢；关窗收尾也不再走 clear_user_data
     # 的最长 3 秒等待。主题首帧预绑定在 index.html 内联脚本里，宿主层修好后
     # 默认深色、选择持久、刷新无闪变，前端零改动。
+    # 放开下载：pywebview 默认 ALLOW_DOWNLOADS=False 会在 WebView2 的
+    # DownloadStarting 回调里静默取消下载——「导出 CSV」走的正是页面导航
+    # 下载，不设置就是点了没反应。置 True 后 pywebview 弹系统保存对话框。
+    webview.settings["ALLOW_DOWNLOADS"] = True
     webview.start(private_mode=False, storage_path=str(_webview_profile_dir()))
     # 走到这里说明窗口已关闭
     server.shutdown()

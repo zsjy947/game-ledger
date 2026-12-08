@@ -136,6 +136,14 @@ public class StorageBridge {
         return false;
     }
 
+    private static boolean hasTable(SQLiteDatabase db, String table) {
+        try (Cursor c = db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                new String[]{table})) {
+            return c.moveToFirst();
+        }
+    }
+
     /** v6：重建 cartridges 去掉 CHECK (category IN ('NS','NS2'))。 */
     private static void migrateV6(SQLiteDatabase db) {
         db.execSQL("DROP TABLE IF EXISTS cartridges_v6"); // 清理可能的半成品
@@ -172,37 +180,61 @@ public class StorageBridge {
 
     /** v7：price 拆为 purchase_price/lowest_price，新增 purchased_at/item_type/account。 */
     private static void migrateV7(SQLiteDatabase db) {
+        // 残留 v7 表的处置（对齐桌面端 database.py 同款语义）：
+        // 主表不在而 v7 表在（W1：DROP 已提交而 RENAME 未及中断）时，v7 表
+        // 已是搬运完成的完整数据——改回正名、补索引即迁移事实上已完成
+        if (!hasTable(db, "cartridges") && hasTable(db, "cartridges_v7")) {
+            db.execSQL("ALTER TABLE cartridges_v7 RENAME TO cartridges");
+            recreateCartridgeIndexes(db);
+            db.setVersion(Helper.SCHEMA_VERSION_V7);
+            return;
+        }
         db.execSQL("DROP TABLE IF EXISTS cartridges_v7"); // 清理可能的半成品
-        db.execSQL("PRAGMA foreign_keys = OFF");
-        db.execSQL(
-                "CREATE TABLE cartridges_v7 ("
-                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                + " category TEXT NOT NULL,"
-                + " name TEXT NOT NULL,"
-                + " purchase_price REAL,"
-                + " lowest_price REAL,"
-                + " purchased_at TEXT NOT NULL DEFAULT '',"
-                + " item_type TEXT NOT NULL DEFAULT 'game',"
-                + " account TEXT NOT NULL DEFAULT '',"
-                + " notes TEXT NOT NULL DEFAULT '',"
-                + " created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-                + " updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-                + " source TEXT NOT NULL DEFAULT '',"
-                + " cover TEXT NOT NULL DEFAULT '',"
-                + " intro TEXT NOT NULL DEFAULT '',"
-                + " alias TEXT NOT NULL DEFAULT '')");
-        // 旧 0 哨兵 → NULL（v6 里 0=未填），>0 的购入花费原值保留；史低/新维度不猜测
-        db.execSQL("INSERT INTO cartridges_v7 (id, category, name, purchase_price,"
-                + " lowest_price, purchased_at, item_type, account, notes,"
-                + " created_at, updated_at, source, cover, intro, alias)"
-                + " SELECT id, category, name,"
-                + " CASE WHEN price > 0 THEN price ELSE NULL END,"
-                + " NULL, '', 'game', '',"
-                + " notes, created_at, updated_at, source, cover, intro, alias"
-                + " FROM cartridges");
-        db.execSQL("DROP TABLE cartridges");
-        db.execSQL("ALTER TABLE cartridges_v7 RENAME TO cartridges");
+        db.execSQL("PRAGMA foreign_keys = OFF"); // 事务内改不动，须在事务外先行
+        // 搬运整体单事务执行，消除「逐语句自动提交」的中断窗口：
+        // DROP 已提交而 RENAME 未及 → 中断即整体回滚，不会只剩 v7 表
+        db.beginTransaction();
+        try {
+            db.execSQL(
+                    "CREATE TABLE cartridges_v7 ("
+                    + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    + " category TEXT NOT NULL,"
+                    + " name TEXT NOT NULL,"
+                    + " purchase_price REAL,"
+                    + " lowest_price REAL,"
+                    + " purchased_at TEXT NOT NULL DEFAULT '',"
+                    + " item_type TEXT NOT NULL DEFAULT 'game',"
+                    + " account TEXT NOT NULL DEFAULT '',"
+                    + " notes TEXT NOT NULL DEFAULT '',"
+                    + " created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                    + " updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                    + " source TEXT NOT NULL DEFAULT '',"
+                    + " cover TEXT NOT NULL DEFAULT '',"
+                    + " intro TEXT NOT NULL DEFAULT '',"
+                    + " alias TEXT NOT NULL DEFAULT '')");
+            // 旧 0 哨兵 → NULL（v6 里 0=未填），>0 的购入花费原值保留；史低/新维度不猜测
+            db.execSQL("INSERT INTO cartridges_v7 (id, category, name, purchase_price,"
+                    + " lowest_price, purchased_at, item_type, account, notes,"
+                    + " created_at, updated_at, source, cover, intro, alias)"
+                    + " SELECT id, category, name,"
+                    + " CASE WHEN price > 0 THEN price ELSE NULL END,"
+                    + " NULL, '', 'game', '',"
+                    + " notes, created_at, updated_at, source, cover, intro, alias"
+                    + " FROM cartridges");
+            db.execSQL("DROP TABLE cartridges");
+            db.execSQL("ALTER TABLE cartridges_v7 RENAME TO cartridges");
+            recreateCartridgeIndexes(db);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        db.execSQL("PRAGMA foreign_keys = ON");
         // price_history 零迁移：历史行的语义本来就是购入金额，原样承接
+        db.setVersion(Helper.SCHEMA_VERSION_V7);
+    }
+
+    /** 整表重建（DROP+RENAME）后恢复四个查询索引（IF NOT EXISTS 幂等）。 */
+    private static void recreateCartridgeIndexes(SQLiteDatabase db) {
         for (String sql : new String[]{
                 "CREATE INDEX IF NOT EXISTS idx_cartridges_name ON cartridges(name)",
                 "CREATE INDEX IF NOT EXISTS idx_cartridges_category ON cartridges(category)",
@@ -210,8 +242,6 @@ public class StorageBridge {
                 "CREATE INDEX IF NOT EXISTS idx_cartridges_source ON cartridges(source)"}) {
             db.execSQL(sql);
         }
-        db.execSQL("PRAGMA foreign_keys = ON");
-        db.setVersion(Helper.SCHEMA_VERSION_V7);
     }
 
     /** 前端唯一入口：同步 REST 调用，永不向 JS 抛异常。 */

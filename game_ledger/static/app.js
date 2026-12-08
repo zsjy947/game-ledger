@@ -1978,6 +1978,7 @@ function renderStatsMix(rows) {
     }
     const byCost = mixMetric === "cost";
     const byLow = mixMetric === "low";
+    const byCount = () => mixMetric === "count";
     const pool = byCost
         ? rows.filter((c) => c.purchase_price != null)
         : byLow
@@ -2001,7 +2002,8 @@ function renderStatsMix(rows) {
         }
         if (!buckets.has(key)) buckets.set(key, { key, sum: 0, count: 0 });
         const b = buckets.get(key);
-        if (mixMetric !== "count") b.sum += byLow ? c.lowest_price : c.purchase_price;
+        // 数量口径下 sum 累加条数：排序/占比/环形/树图与文本同读一个口径
+        b.sum += byCount() ? 1 : byLow ? c.lowest_price : c.purchase_price;
         b.count++;
     }
     const items = [...buckets.values()].sort((a, b) => b.sum - a.sum);

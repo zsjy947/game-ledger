@@ -122,8 +122,15 @@ def _split_price_into_purchase_and_lowest(conn) -> None:
     """v6 → v7：price 拆为 purchase_price/lowest_price，新增 purchased_at/item_type/account。
 
     需要值变换（0 哨兵→NULL）而 ALTER TABLE 做不到，沿用 v6 的建新表搬运模式：
-    先 PRAGMA foreign_keys=OFF 再 DROP 父表，防级联清空 price_history；
-    先 DROP IF EXISTS cartridges_v7 清半成品，保证可重入（对齐 v6 注释）。
+    先 PRAGMA foreign_keys=OFF 再 DROP 父表，防级联清空 price_history（该 PRAGMA
+    在事务内是空操作，须在事务外先行）。搬运整体包在 BEGIN IMMEDIATE…COMMIT 里
+    （executescript 可执行事务语句），消除「逐语句自动提交」留下的两个中断窗口：
+    DROP 已提交而 RENAME 未及（数据只剩 v7 表）、RENAME 已提交而版本号未写回
+    （重跑会因 price 列不存在而炸库，后者由 init_db 的结构判定兜住）。
+    残留 cartridges_v7 的处置（对齐安卓侧同款语义）：
+    - cartridges 在而 v7 表残留（CREATE 后中断）→ 清掉重建，可重入；
+    - cartridges 不在而 v7 表在（旧实现的 W1 现场）→ v7 表已是搬运完成的
+      完整数据，改回正名即迁移事实上已完成，不再重跑搬运。
     回填规则：price>0 → purchase_price（v6 语义里 price 就是购入花费）；
     price=0 → NULL（旧「未填」哨兵，按未填迁移才保住「只统计有购入金额」口径）；
     lowest_price 置空待补录、purchased_at 留空（读时回退 created_at）、
@@ -131,10 +138,21 @@ def _split_price_into_purchase_and_lowest(conn) -> None:
     price_history 零迁移：历史行记录的本来就是「当时的购入金额」，语义原样承接。
     """
     conn.execute("PRAGMA foreign_keys = OFF")
+    tables = {
+        row["name"]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "cartridges" not in tables and "cartridges_v7" in tables:
+        # W1 恢复：改回正名后表已是 v7 形态，迁移事实上已完成
+        conn.execute("ALTER TABLE cartridges_v7 RENAME TO cartridges")
+        conn.execute("PRAGMA foreign_keys = ON")
+        _recreate_cartridge_indexes(conn)
+        return
     # 防半成品：清掉上次中断迁移可能残留的 cartridges_v7 再重建
     conn.execute("DROP TABLE IF EXISTS cartridges_v7")
     conn.executescript(
         """
+        BEGIN IMMEDIATE;
         CREATE TABLE cartridges_v7 (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             category TEXT NOT NULL,
@@ -162,6 +180,7 @@ def _split_price_into_purchase_and_lowest(conn) -> None:
             FROM cartridges;
         DROP TABLE cartridges;
         ALTER TABLE cartridges_v7 RENAME TO cartridges;
+        COMMIT;
         """
     )
     conn.execute("PRAGMA foreign_keys = ON")
@@ -241,6 +260,16 @@ def init_db() -> None:
     with connect() as conn:
         (version,) = conn.execute("PRAGMA user_version").fetchone()
         if version >= SCHEMA_VERSION:
+            return
+
+        # 结构判定（对齐安卓侧 hasColumn 语义）：cartridges 已是 v7 形态而版本号
+        # 未写回（W2 现场：迁移提交后、版本号写回前中断）——迁移事实上已完成，
+        # 重跑反而会因 price 列不存在而炸库，这里只补索引与版本号（无数据变更，
+        # 不走迁移前备份）
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(cartridges)")]
+        if "purchase_price" in columns:
+            _recreate_cartridge_indexes(conn)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
 
         # 迁移前备份旧库，保证数据安全（全新空库没有任何用户表，无需备份）

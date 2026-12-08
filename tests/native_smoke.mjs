@@ -378,6 +378,31 @@ await sleep(50);
 check("构成切「史低」指标：环形中心为史低合计口径", ($("#statsMixBody .donut-cap") || {}).textContent === "史低合计");
 $("#statsMixMetricSeg .seg-btn[data-metric='cost']").dispatchEvent(new window.Event("click", { bubbles: true }));
 await sleep(50);
+// ── 条形/数量回归锚（先红后绿）：条形分支此前引用未定义的 byCount 抛
+// ReferenceError，点击「条形」图形冻结；数量口径此前 sum 恒 0，占比恒 0。
+// 维度仍是「来源」（上文切过）：两桶 = 未标注(2 条) / 拼多多福袋(1 条)。
+$("#statsMixFormSeg .seg-btn[data-form='bar']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check(
+  "构成切「条形」：横条行渲染且为金额口径（未因 byCount 引用错误冻结）",
+  $$("#statsMixBody .mix-row").length === 2 &&
+    $$("#statsMixBody .mix-fill").length === 2 &&
+    $("#statsMixBody").textContent.includes("¥")
+);
+$("#statsMixMetricSeg .seg-btn[data-metric='count']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+check(
+  "构成切「数量」（条形）：条数口径 1/2 条且占比非零（无 0 条 / 无 1.5% 兜底宽）",
+  $$("#statsMixBody .mix-row").length === 2 &&
+    $("#statsMixBody").textContent.includes("2 条") &&
+    $("#statsMixBody").textContent.includes("1 条") &&
+    !$("#statsMixBody").textContent.includes("0 条") &&
+    !$$("#statsMixBody .mix-fill").some((el) => el.style.width === "1.5%")
+);
+$("#statsMixFormSeg .seg-btn[data-form='donut']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
+$("#statsMixMetricSeg .seg-btn[data-metric='cost']").dispatchEvent(new window.Event("click", { bubbles: true }));
+await sleep(50);
 check("日租分布：直方图渲染且 meta 含均摊口径", $("#statsRentBody svg.stats-chart") !== null && ($("#statsRentMeta").textContent || "").includes("平均 ¥"));
 // 统计页筛选独立于列表页：只作用于统计页四块，不回写列表
 $("#statItemTypeFilter").value = "digital";

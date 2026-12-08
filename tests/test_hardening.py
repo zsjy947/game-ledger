@@ -78,3 +78,56 @@ def test_import_rejects_malformed_timestamp(client):
     ).get_json()
     assert body["data"]["failed"] == 1
     assert "时间格式" in body["data"]["errors"][0]
+
+
+# ── Host / Origin 本机来源校验（窗口模式与固定端口模式共用本工厂） ───────────
+
+_CSV_BODY = "category,name,purchase_price\nNS,来源探针,1\n"
+
+
+def _post_csv_with_origin(client, origin: str):
+    return client.post(
+        "/api/import/csv",
+        data={"file": (io.BytesIO(_CSV_BODY.encode("utf-8")), "probe.csv")},
+        content_type="multipart/form-data",
+        headers={"Origin": origin},
+    )
+
+
+def test_import_rejects_foreign_origin(client):
+    """写类请求带站外 Origin（其它网页跨站 POST 的特征）→ 403，不入库。"""
+    resp = _post_csv_with_origin(client, "https://evil.example")
+    assert resp.status_code == 403
+    assert resp.get_json()["success"] is False
+    assert database.get_all(search="来源探针") == []
+
+
+def test_import_allows_loopback_origin(client):
+    """本机 Origin（页面同源发出的导入）→ 正常导入。"""
+    resp = _post_csv_with_origin(client, "http://127.0.0.1:5000")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["success"] is True and body["data"]["imported"] == 1
+    assert len(database.get_all(search="来源探针")) == 1
+
+
+def test_import_allows_missing_origin(client):
+    """无 Origin 的客户端（curl、桌面壳）不受写校验影响。"""
+    resp = _post_csv(client, _CSV_BODY)
+    assert resp.status_code == 200
+    assert resp.get_json()["data"]["imported"] == 1
+
+
+def test_rejects_foreign_host(client):
+    """Host 为站外域名（DNS rebinding 把恶意域解析到 127.0.0.1）→ 403。"""
+    resp = client.get("/api/cartridges", headers={"Host": "evil.example"})
+    assert resp.status_code == 403
+    assert resp.get_json()["success"] is False
+
+
+def test_allows_loopback_host_regardless_of_port(client):
+    """Host 判定只看主机名：回环名的任意端口都放行（SWPT_PORT 可改、
+    窗口模式端口被占时回退随机端口，钉死 5000 会误伤）。"""
+    resp = client.get("/api/cartridges", headers={"Host": "localhost:8600"})
+    assert resp.status_code == 200
+    assert resp.get_json()["success"] is True
