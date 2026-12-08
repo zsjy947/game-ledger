@@ -21,7 +21,8 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
   CSV 解析 → `database.py` 全部 SQL。改动保持这个流向，不要让路由直接写 SQL。
 - **游戏目录**：`game_ledger/assets/games.json` 是唯一数据源（33,577 条：
   Switch 19,579 + PS 13,998）。桌面端经 `/api/games/catalog` 加载；安卓端走
-  构建期生成的 `static/games.js`（不入库，由 `prepare_assets.py` 产出）。
+  构建期生成的 `www/games.js`（`prepare_assets.py` 产出，不入库）。仓库里跟踪的
+  `game_ledger/static/games.js` 是历史遗留文件，现流水线不消费它。
 - **安卓端无后端**：`StorageBridge.java` 以 JS 桥实现与桌面同一套 REST 语义，
   前端 `app.js` 的 `NATIVE_MODE` 分支切换数据通道。改 REST 语义时两端必须同步，
   用 `tests/native_smoke.mjs`（jsdom 模拟桥）做端到端冒烟。
@@ -33,8 +34,8 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
 
 - **Commit**：Conventional Commits，`type(scope): summary`，正文用英文（与现有历史一致）。
 - **迁移**：改表 = `database.py` 的 `SCHEMA_VERSION` 加 1，并在 `MIGRATIONS` 追加步骤；
-  迁移自动把旧库备份为 `data/prices.backup-v<旧版本>.db`。v6 起表上没有 CHECK 约束，
-  分类合法性在 `records.py` 校验。
+  迁移自动把旧库备份为 `data/prices.backup-v<旧版本>.db`（同名已存在时跳过不覆盖）。
+  v6 起表上没有 CHECK 约束，分类合法性在 `records.py` 校验。
 - **分类/平台/类型**：`records.py` 的 `CATEGORIES` / `PLATFORMS` / `ITEM_TYPES` 是
   单一数据源——校验、模板注入、前端下拉/配色/统计卡全部由此驱动，
   新增平台或藏品类型只改这里，无需迁移。
@@ -72,8 +73,8 @@ Flask + SQLite 后端、无构建链的原生前端，桌面（pywebview 窗口�
 - **P1**：收藏状态与流转（`status`：在藏/已出/欲购 + 出货价 + 盈亏，「已出」不计入
   总花费）；一键完整备份/恢复（zip 含 prices.db + 版本号，安卓端同能力）；
   Xbox / Switch 怀旧（NSO）/ 周边自由分类等更多平台目录。
-- **P2**：按平台/来源/月份的花费图表（复用价格走势图的 SVG 方案）；`app.js`
-  （~1200 行）拆为原生 ES Module（api / ui / suggest / native-bridge）；
+- **P2**：花费图表已随 v1.3.0 统计页落地（月度趋势 / 构成分析 / 日租分布）；
+  剩余：`app.js`（~2400 行）拆为原生 ES Module（api / ui / suggest / native-bridge）；
   启动时比对 GitHub Release 提示更新（不自动下载）；多账本 UI 切换
   （`SWPT_DATA_DIR` 已支持多实例）。
 - **已知小缺陷**：移动端排序无升/降方向切换（卡片列表没有表头，加切换控件收益低）。

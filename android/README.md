@@ -41,14 +41,15 @@ CSV 导入走系统文件选择器（`onShowFileChooser`）。
 
 `StorageBridge.request(method, path, query, jsonBody)` 同步返回
 `{"status": int, "body": <与桌面端 REST 响应一致的 JSON>}`，覆盖：
-列表（搜索/分类/来源筛选）、CRUD、suggest（含历史最低价）、价格历史、
+列表（搜索/分类/类型/账号/来源筛选）、CRUD、suggest（含历史最低价）、价格历史、
 CSV 导出/导入（校验与去重规则移植自 `game_ledger/records.py`）。
-表结构与迁移链（`PRAGMA user_version` v1→v5）与 `game_ledger/database.py`
+表结构与迁移链（`PRAGMA user_version` v1→v7）与 `game_ledger/database.py`
 一致，桌面端导出的 CSV 可直接导入。
 
 ## 注意
 
-- SQLite 数据在应用私有目录，卸载即失；CSV 导出是唯一备份手段（README 已注明）；
+- SQLite 数据在应用私有目录，卸载即失；CSV 导出是唯一备份手段（README 已注明，
+  CSV 不含价格历史明细，往返后走势只剩单点）；
 - 新包名 `com.gameledger.app` + 新发布签名与旧侧载的 SwitchPriceTracker 不互通，
   需先卸载旧版再安装；
 - 应用商店上架需要正式签名与合规审查，本 APK 为自签名旁加载包。
